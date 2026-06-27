@@ -1,0 +1,807 @@
+import * as ethers from "ethers";
+import { useState, useEffect, useCallback } from "react";
+
+// ── Contracts ─────────────────────────────────────────────────────
+const PAYMENT_ROUTER      = "0xc3ADE2D278DdcA8Afbf121bCAe965cA846f30303";
+const USDC_ADDRESS        = "0x3600000000000000000000000000000000000000";
+const EURC_ADDRESS        = "0x89B50855Aa3bE2F677cD6303Cec089B5F319D72a";
+const IDENTITY_REGISTRY   = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
+const REPUTATION_REGISTRY = "0x8004B663056A597Dffe9eCcC1965A193B7388713";
+const ARC_CHAIN_ID_HEX    = "0x4cef12";
+const ARC_CHAIN_ID_BIG    = 5042002n;
+const ARC_RPC             = "https://rpc.testnet.arc.network";
+
+const ROUTER_ABI = [
+  "function registerMerchant(string calldata name, address preferredToken) external returns (bytes32)",
+  "function createInvoice(bytes32 merchantId, address token, uint256 amount, uint256 ttlSeconds) external returns (uint256)",
+  "function payInvoice(uint256 invoiceId, bytes32 memoHash) external",
+  "function pay(bytes32 merchantId, address token, uint256 amount, bytes32 memoHash) external",
+  "function getInvoice(uint256 invoiceId) external view returns (tuple(bytes32 merchantId, address token, uint256 amount, uint256 expiresAt, bool paid))",
+  "function nextInvoiceId() external view returns (uint256)",
+  "function feeBps() external view returns (uint256)",
+  "event MerchantRegistered(bytes32 indexed merchantId, address indexed addr, string name, address preferredToken)",
+  "event PaymentSettled(uint256 indexed invoiceId, address indexed payer, bytes32 indexed merchantId, address token, uint256 netAmount, uint256 fee, bytes32 memoHash)",
+  "event DirectPayment(address indexed payer, bytes32 indexed merchantId, address token, uint256 netAmount, uint256 fee, bytes32 memoHash)",
+];
+
+const ERC20_ABI = [
+  "function approve(address spender, uint256 amount) external returns (bool)",
+  "function balanceOf(address account) external view returns (uint256)",
+  "function transfer(address to, uint256 amount) external returns (bool)",
+];
+
+const IDENTITY_ABI = [
+  "function register(string calldata metadataURI) external returns (uint256)",
+  "function tokenOfOwnerByIndex(address owner, uint256 index) external view returns (uint256)",
+  "function tokenURI(uint256 tokenId) external view returns (string)",
+  "function balanceOf(address owner) external view returns (uint256)",
+];
+
+// ── Helpers ───────────────────────────────────────────────────────
+const fmt    = (a) => a ? `${a.slice(0,6)}…${a.slice(-4)}` : "";
+const fmtAmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 4 });
+const calcMid = (addr, name) =>
+  ethers.keccak256(ethers.solidityPacked(["address","string"], [addr, name]));
+
+// Read-only provider (no wallet needed)
+const readProvider = () => new ethers.JsonRpcProvider(ARC_RPC);
+
+// ── Design ────────────────────────────────────────────────────────
+const C = {
+  bg:"#F7F6F3", panel:"#FFFFFF", navy:"#0F1629", navyMid:"#1C2B4A",
+  violet:"#7C3AED", violetLt:"#EDE9FE", violetDim:"#7C3AED18",
+  pink:"#EC4899", amber:"#D97706", green:"#059669", red:"#DC2626",
+  text:"#0F1629", sub:"#4B5563", muted:"#9CA3AF", border:"#E5E7EB",
+};
+
+// ── UI Atoms ──────────────────────────────────────────────────────
+function Alert({ status }) {
+  if (!status) return null;
+  const color = status.err ? C.red : status.ok ? C.green : C.violet;
+  const bg    = status.err ? "#FEF2F2" : status.ok ? "#ECFDF5" : "#F5F3FF";
+  return (
+    <div style={{ padding:"10px 14px", borderRadius:10, marginBottom:14, fontSize:13,
+      background:bg, color, border:`1px solid ${color}33`, fontWeight:500, wordBreak:"break-all" }}>
+      {status.err?"⚠ ":status.ok?"✓ ":"⟳ "}{status.err||status.ok||status.info}
+    </div>
+  );
+}
+
+function Btn({ children, onClick, variant="primary", disabled, small, style={} }) {
+  const v = {
+    primary:{ background:C.navy,   color:"#fff", border:"none" },
+    ghost:  { background:"transparent", color:C.violet, border:`1.5px solid ${C.violet}` },
+    soft:   { background:C.violetLt, color:C.violet, border:"none" },
+    danger: { background:"#FEF2F2", color:C.red, border:`1px solid ${C.red}33` },
+    outline:{ background:"transparent", color:C.sub, border:`1.5px solid ${C.border}` },
+    green:  { background:C.green, color:"#fff", border:"none" },
+  };
+  return (
+    <button onClick={disabled?undefined:onClick} style={{
+      display:"inline-flex", alignItems:"center", justifyContent:"center", gap:6,
+      borderRadius:10, cursor:disabled?"not-allowed":"pointer",
+      fontWeight:600, fontSize:small?12:14, padding:small?"7px 14px":"12px 22px",
+      opacity:disabled?0.4:1, fontFamily:"inherit", transition:"all 0.15s",
+      ...v[variant], ...style
+    }}>{children}</button>
+  );
+}
+
+function Field({ label, value, onChange, placeholder, mono, hint, readOnly }) {
+  const [focus, setFocus] = useState(false);
+  return (
+    <div style={{ marginBottom:14 }}>
+      {label && <label style={{ display:"block", fontSize:11, fontWeight:600, color:C.sub,
+        textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:5 }}>{label}</label>}
+      <input value={value} onChange={e=>onChange&&onChange(e.target.value)}
+        placeholder={placeholder} readOnly={readOnly}
+        onFocus={()=>setFocus(true)} onBlur={()=>setFocus(false)}
+        style={{ width:"100%", padding:"10px 13px", borderRadius:10, fontSize:13,
+          fontFamily:mono?"'SF Mono','Fira Code',monospace":"inherit",
+          color:C.text, background:readOnly?"#F3F4F6":focus?"#FAFBFF":C.bg,
+          border:`1.5px solid ${focus&&!readOnly?C.violet:C.border}`,
+          outline:"none", boxSizing:"border-box" }} />
+      {hint && <div style={{ fontSize:11, color:C.muted, marginTop:4 }}>{hint}</div>}
+    </div>
+  );
+}
+
+function TokenPills({ value, onChange }) {
+  return (
+    <div style={{ display:"flex", gap:8, marginBottom:16 }}>
+      {["USDC","EURC"].map(t=>(
+        <button key={t} onClick={()=>onChange(t)} style={{
+          flex:1, padding:"9px 0", borderRadius:8,
+          border:`1.5px solid ${value===t?C.violet:C.border}`,
+          background:value===t?C.violetDim:"transparent",
+          color:value===t?C.violet:C.sub,
+          fontWeight:600, fontSize:13, cursor:"pointer", fontFamily:"inherit",
+        }}>{t==="USDC"?"🇺🇸":"🇪🇺"} {t}</button>
+      ))}
+    </div>
+  );
+}
+
+function Section({ title, right, children, accent }) {
+  return (
+    <div style={{ background:C.panel, borderRadius:16,
+      border:`1px solid ${accent?C.violet+"44":C.border}`,
+      overflow:"hidden", boxShadow:"0 1px 3px rgba(0,0,0,0.06)", marginBottom:14 }}>
+      <div style={{ padding:"14px 20px", borderBottom:`1px solid ${C.border}`,
+        display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+        <span style={{ fontSize:14, fontWeight:700, color:C.text }}>{title}</span>
+        {right}
+      </div>
+      <div style={{ padding:"18px 20px" }}>{children}</div>
+    </div>
+  );
+}
+
+function Badge({ children, color=C.violet }) {
+  return (
+    <span style={{ background:color+"18", color, border:`1px solid ${color}33`,
+      borderRadius:20, padding:"2px 10px", fontSize:11, fontWeight:700 }}>
+      {children}
+    </span>
+  );
+}
+
+function TxRow({ tx }) {
+  return (
+    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
+      padding:"11px 0", borderBottom:`1px solid ${C.border}` }}>
+      <div style={{ display:"flex", alignItems:"center", gap:11 }}>
+        <div style={{ width:34, height:34, borderRadius:10, background:C.violetDim,
+          display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, color:C.violet }}>↙</div>
+        <div>
+          <div style={{ fontSize:13, fontWeight:600, color:C.text }}>{tx.ref||"Payment"}</div>
+          <div style={{ fontSize:11, color:C.muted, fontFamily:"monospace" }}>{fmt(tx.from)}</div>
+        </div>
+      </div>
+      <div style={{ textAlign:"right" }}>
+        <div style={{ fontSize:13, fontWeight:700, color:C.green }}>+{fmtAmt(tx.amount)}</div>
+        <div style={{ fontSize:10, color:C.muted }}>USDC</div>
+      </div>
+    </div>
+  );
+}
+
+// ── QR Code (SVG-based, no library needed) ────────────────────────
+function QRDisplay({ value, size=160 }) {
+  // Simple QR-like display using URL encoded data
+  const url = `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(value)}&bgcolor=ffffff&color=0f1629&margin=2`;
+  return (
+    <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:8 }}>
+      <img src={url} alt="QR Code" width={size} height={size}
+        style={{ borderRadius:8, border:`1px solid ${C.border}` }}/>
+      <div style={{ fontSize:10, color:C.muted, textAlign:"center", maxWidth:size, wordBreak:"break-all", fontFamily:"monospace" }}>
+        {value.length > 40 ? value.slice(0,40)+"…" : value}
+      </div>
+    </div>
+  );
+}
+
+// ── Merchant Tab ──────────────────────────────────────────────────
+function MerchantTab({ wallet, provider, onStatsChange }) {
+  const [storeName,     setStoreName]     = useState("");
+  const [token,         setToken]         = useState("USDC");
+  const [status,        setStatus]        = useState(null);
+  const [myMid,         setMyMid]         = useState(null);
+  const [txs,           setTxs]           = useState([]);
+  const [loadingTx,     setLoadingTx]     = useState(false);
+  const [invoiceAmount, setInvoiceAmount] = useState("");
+  const [lastInvoiceId, setLastInvoiceId] = useState(null);
+  const [showQR,        setShowQR]        = useState(false);
+
+  const register = async () => {
+    if (!provider||!storeName) return setStatus({ err:"Enter a store name" });
+    try {
+      setStatus({ info:"Sending transaction…" });
+      const signer    = await provider.getSigner();
+      const tokenAddr = token==="USDC"?USDC_ADDRESS:EURC_ADDRESS;
+      const contract  = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
+      const tx        = await contract.registerMerchant(storeName, tokenAddr);
+      setStatus({ info:"Confirming on Arc…" });
+      await tx.wait();
+      const mid = calcMid(wallet, storeName);
+      setMyMid(mid);
+      setStatus({ ok:`Store registered! TX: ${fmt(tx.hash)}` });
+      onStatsChange?.();
+    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+  };
+
+  const createInvoice = async () => {
+    if (!provider||!myMid||!invoiceAmount) return setStatus({ err:"Register store first + enter amount" });
+    try {
+      setStatus({ info:"Creating invoice…" });
+      const signer    = await provider.getSigner();
+      const tokenAddr = token==="USDC"?USDC_ADDRESS:EURC_ADDRESS;
+      const contract  = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
+      const tx        = await contract.createInvoice(myMid, tokenAddr, ethers.parseUnits(invoiceAmount,6), 3600);
+      await tx.wait();
+      // Get invoice ID
+      const ro = readProvider();
+      const c2 = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+      const next = await c2.nextInvoiceId();
+      const invoiceId = Number(next) - 1;
+      setLastInvoiceId(invoiceId);
+      setShowQR(true);
+      setStatus({ ok:`Invoice #${invoiceId} created! Expires in 1h.` });
+      onStatsChange?.();
+    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+  };
+
+  const loadOnchain = async () => {
+    setLoadingTx(true);
+    try {
+      const ro       = readProvider();
+      const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), -10000);
+      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), -10000);
+      const all = [...direct,...settled]
+        .filter(e=>!myMid||e.args.merchantId===myMid)
+        .map(e=>({ from:e.args.payer, amount:Number(ethers.formatUnits(e.args.netAmount,6)).toFixed(2), ref:e.transactionHash?.slice(0,16) }))
+        .reverse();
+      setTxs(all);
+      if (all.length===0) setStatus({ info:"No payments found yet" });
+    } catch(e) { setStatus({ err:"Load failed: "+e.message?.slice(0,60) }); }
+    setLoadingTx(false);
+  };
+
+  const qrValue = lastInvoiceId !== null
+    ? `arcpay:invoice:${lastInvoiceId}@${PAYMENT_ROUTER}`
+    : myMid ? `arcpay:merchant:${myMid}` : "";
+
+  return (
+    <div>
+      <Section title="Register your store">
+        <Field label="Store name" value={storeName} onChange={setStoreName} placeholder="My Coffee Shop"
+          hint={storeName?`merchantId = keccak256(address + "${storeName}")`:""}/>
+        <div style={{ fontSize:11, fontWeight:600, color:C.sub, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:7 }}>Settlement token</div>
+        <TokenPills value={token} onChange={setToken}/>
+        {myMid && <div style={{ background:C.violetDim, borderRadius:8, padding:"8px 12px", marginBottom:12, fontSize:11, color:C.violet, fontFamily:"monospace", wordBreak:"break-all" }}>merchantId: {myMid}</div>}
+        <Alert status={status}/>
+        <Btn onClick={register} disabled={!wallet} style={{ width:"100%" }}>Register on Arc</Btn>
+      </Section>
+
+      {myMid && (
+        <Section title="Create invoice" right={
+          <button onClick={()=>setShowQR(v=>!v)} style={{ fontSize:12, color:C.violet, background:"none", border:"none", cursor:"pointer", fontWeight:600 }}>
+            {showQR?"Hide QR":"Show QR"}
+          </button>
+        }>
+          <Field label="Amount (USDC)" value={invoiceAmount} onChange={setInvoiceAmount} placeholder="10.00" hint="Invoice expires in 1 hour"/>
+          <Btn onClick={createInvoice} disabled={!wallet} variant="ghost" style={{ width:"100%", marginBottom: showQR&&lastInvoiceId!==null?16:0 }}>
+            Create invoice
+          </Btn>
+          {showQR && lastInvoiceId !== null && (
+            <div style={{ display:"flex", flexDirection:"column", alignItems:"center", paddingTop:16, borderTop:`1px solid ${C.border}` }}>
+              <div style={{ fontSize:12, fontWeight:600, color:C.sub, marginBottom:12 }}>Invoice #{lastInvoiceId} — scan to pay</div>
+              <QRDisplay value={qrValue} size={180}/>
+              <div style={{ marginTop:12, display:"flex", gap:8 }}>
+                <button onClick={()=>navigator.clipboard.writeText(String(lastInvoiceId))} style={{
+                  fontSize:12, color:C.violet, background:C.violetDim, border:`1px solid ${C.violet}33`,
+                  borderRadius:8, padding:"6px 12px", cursor:"pointer", fontWeight:600 }}>
+                  📋 Copy ID
+                </button>
+                <button onClick={()=>navigator.clipboard.writeText(qrValue)} style={{
+                  fontSize:12, color:C.sub, background:C.bg, border:`1px solid ${C.border}`,
+                  borderRadius:8, padding:"6px 12px", cursor:"pointer", fontWeight:600 }}>
+                  🔗 Copy link
+                </button>
+              </div>
+            </div>
+          )}
+        </Section>
+      )}
+
+      <Section title="Received payments" right={
+        <Btn variant="soft" small onClick={loadOnchain} disabled={loadingTx}>
+          {loadingTx?"Loading…":"⛓ Load on-chain"}
+        </Btn>
+      }>
+        {txs.length===0
+          ? <div style={{ textAlign:"center", padding:"28px 0", color:C.muted, fontSize:13 }}>No payments yet</div>
+          : txs.map((tx,i)=><TxRow key={i} tx={tx}/>)
+        }
+      </Section>
+    </div>
+  );
+}
+
+// ── Payer Tab ─────────────────────────────────────────────────────
+function PayerTab({ wallet, provider, onStatsChange }) {
+  const [mode,         setMode]        = useState("direct");
+  const [merchantAddr, setMerchantAddr]= useState("");
+  const [mName,        setMName]       = useState("");
+  const [amount,       setAmount]      = useState("");
+  const [invoiceId,    setInvoiceId]   = useState("");
+  const [memo,         setMemo]        = useState("");
+  const [token,        setToken]       = useState("USDC");
+  const [status,       setStatus]      = useState(null);
+  const [invoiceInfo,  setInvoiceInfo] = useState(null);
+
+  const computedMid = merchantAddr&&mName ? calcMid(merchantAddr,mName) : null;
+
+  const loadInvoice = async () => {
+    if (invoiceId==="") return;
+    try {
+      const ro       = readProvider();
+      const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+      const inv      = await contract.getInvoice(Number(invoiceId));
+      setInvoiceInfo({ amount:ethers.formatUnits(inv.amount,6), paid:inv.paid,
+        expired:inv.expiresAt>0&&Number(inv.expiresAt)<Date.now()/1000 });
+    } catch(e) { setStatus({ err:"Invoice not found" }); }
+  };
+
+  const payInvoice = async () => {
+    if (!provider||invoiceId==="") return setStatus({ err:"Enter invoice ID" });
+    try {
+      setStatus({ info:"Loading invoice…" });
+      const signer   = await provider.getSigner();
+      const ro       = readProvider();
+      const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+      const inv      = await contract.getInvoice(Number(invoiceId));
+      setStatus({ info:"Approving token…" });
+      const erc20 = new ethers.Contract(inv.token, ERC20_ABI, signer);
+      await (await erc20.approve(PAYMENT_ROUTER, inv.amount)).wait();
+      setStatus({ info:"Paying invoice…" });
+      const memoHash = memo?ethers.keccak256(ethers.toUtf8Bytes(memo)):ethers.ZeroHash;
+      const router   = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
+      const tx       = await router.payInvoice(Number(invoiceId), memoHash);
+      await tx.wait();
+      setStatus({ ok:`Invoice paid! TX: ${fmt(tx.hash)}` });
+      setInvoiceInfo(v=>v?{...v,paid:true}:v);
+      onStatsChange?.();
+    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+  };
+
+  const payDirect = async () => {
+    if (!provider||!computedMid||!amount) return setStatus({ err:"Fill all fields" });
+    try {
+      setStatus({ info:"Approving token…" });
+      const signer    = await provider.getSigner();
+      const tokenAddr = token==="USDC"?USDC_ADDRESS:EURC_ADDRESS;
+      const parsed    = ethers.parseUnits(amount,6);
+      const erc20     = new ethers.Contract(tokenAddr, ERC20_ABI, signer);
+      await (await erc20.approve(PAYMENT_ROUTER, parsed)).wait();
+      setStatus({ info:"Sending payment…" });
+      const memoHash = memo?ethers.keccak256(ethers.toUtf8Bytes(memo)):ethers.ZeroHash;
+      const router   = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
+      const tx       = await router.pay(computedMid, tokenAddr, parsed, memoHash);
+      await tx.wait();
+      setStatus({ ok:`Paid ${amount} ${token}! TX: ${fmt(tx.hash)}` });
+      setAmount("");
+      onStatsChange?.();
+    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+  };
+
+  const payToWallet = async () => {
+    if (!provider||!merchantAddr||!amount) return setStatus({ err:"Fill address and amount" });
+    try {
+      setStatus({ info:"Sending…" });
+      const signer    = await provider.getSigner();
+      const tokenAddr = token==="USDC"?USDC_ADDRESS:EURC_ADDRESS;
+      const parsed    = ethers.parseUnits(amount,6);
+      const erc20     = new ethers.Contract(tokenAddr, ERC20_ABI, signer);
+      const tx        = await erc20.transfer(merchantAddr, parsed);
+      await tx.wait();
+      setStatus({ ok:`Sent ${amount} ${token} → ${fmt(merchantAddr)}! TX: ${fmt(tx.hash)}` });
+      setAmount("");
+    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+  };
+
+  const TokenCol = () => (
+    <div style={{ width:100 }}>
+      <div style={{ fontSize:11, fontWeight:600, color:C.sub, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:5 }}>Token</div>
+      {["USDC","EURC"].map(t=>(
+        <button key={t} onClick={()=>setToken(t)} style={{
+          display:"block", width:"100%", padding:"7px 0", marginBottom:5,
+          borderRadius:8, border:`1.5px solid ${token===t?C.violet:C.border}`,
+          background:token===t?C.violetDim:"transparent",
+          color:token===t?C.violet:C.sub,
+          fontWeight:600, fontSize:12, cursor:"pointer", fontFamily:"inherit",
+        }}>{t}</button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div>
+      <div style={{ display:"flex", gap:8, marginBottom:14 }}>
+        {[{id:"direct",label:"⚡ Via Router"},{id:"invoice",label:"📄 Invoice"},{id:"wallet",label:"👛 To Wallet"}].map(m=>(
+          <button key={m.id} onClick={()=>{setMode(m.id);setStatus(null);setInvoiceInfo(null);}} style={{
+            flex:1, padding:"10px 0", borderRadius:10,
+            border:`1.5px solid ${mode===m.id?C.violet:C.border}`,
+            background:mode===m.id?C.violetDim:C.panel,
+            color:mode===m.id?C.violet:C.sub,
+            fontWeight:600, fontSize:12, cursor:"pointer", fontFamily:"inherit",
+          }}>{m.label}</button>
+        ))}
+      </div>
+
+      {mode==="direct" && (
+        <Section title="Pay merchant via Router">
+          <Field label="Merchant wallet address" value={merchantAddr} onChange={setMerchantAddr} placeholder="0x…" mono/>
+          <Field label="Merchant store name" value={mName} onChange={setMName} placeholder="My Coffee Shop"
+            hint={computedMid?`merchantId: ${fmt(computedMid)}`:"Must match exactly what merchant registered"}/>
+          <div style={{ display:"flex", gap:10 }}>
+            <div style={{ flex:1 }}><Field label="Amount" value={amount} onChange={setAmount} placeholder="0.00"/></div>
+            <TokenCol/>
+          </div>
+          <Field label="Memo (optional)" value={memo} onChange={setMemo} placeholder="Coffee x2"/>
+          <Alert status={status}/>
+          <Btn onClick={payDirect} disabled={!wallet} style={{ width:"100%" }}>Pay via Router</Btn>
+        </Section>
+      )}
+
+      {mode==="invoice" && (
+        <Section title="Pay by invoice ID">
+          <Field label="Invoice ID" value={invoiceId} onChange={v=>{setInvoiceId(v);setInvoiceInfo(null);}} placeholder="0"/>
+          {invoiceInfo && (
+            <div style={{ background:C.violetDim, borderRadius:8, padding:"12px 14px", marginBottom:12 }}>
+              <div style={{ fontSize:14, fontWeight:700, color:C.text, marginBottom:6 }}>
+                {invoiceInfo.amount} USDC
+              </div>
+              <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+                <span style={{ fontSize:12, color:C.sub }}>Status:</span>
+                {invoiceInfo.paid?<Badge color={C.red}>Paid</Badge>
+                  :invoiceInfo.expired?<Badge color={C.amber}>Expired</Badge>
+                  :<Badge color={C.green}>Open</Badge>}
+              </div>
+            </div>
+          )}
+          <Field label="Memo (optional)" value={memo} onChange={setMemo} placeholder="Order #42"/>
+          <Alert status={status}/>
+          <div style={{ display:"flex", gap:10 }}>
+            <Btn onClick={loadInvoice} variant="outline" style={{ flex:1 }}>Load invoice</Btn>
+            <Btn onClick={payInvoice} disabled={!wallet||invoiceInfo?.paid} style={{ flex:1 }}>
+              {invoiceInfo?.paid?"Already paid":"Pay invoice"}
+            </Btn>
+          </div>
+        </Section>
+      )}
+
+      {mode==="wallet" && (
+        <Section title="Transfer directly to wallet">
+          <Field label="Recipient address" value={merchantAddr} onChange={setMerchantAddr} placeholder="0x…" mono/>
+          <div style={{ display:"flex", gap:10 }}>
+            <div style={{ flex:1 }}><Field label="Amount" value={amount} onChange={setAmount} placeholder="0.00"/></div>
+            <TokenCol/>
+          </div>
+          <Alert status={status}/>
+          <Btn onClick={payToWallet} disabled={!wallet} style={{ width:"100%" }}>Send tokens</Btn>
+        </Section>
+      )}
+    </div>
+  );
+}
+
+// ── Agent Tab ─────────────────────────────────────────────────────
+function AgentTab({ wallet, provider }) {
+  const [metadataUri, setMetadataUri] = useState("ipfs://bafkreibdi6623n3xpf7ymk62ckb4bo75o3qemwkpfvp5i25j66itxvsoei");
+  const [status,      setStatus]      = useState(null);
+  const [identity,    setIdentity]    = useState(null);
+  const [checkAddr,   setCheckAddr]   = useState("");
+
+  const registerIdentity = async () => {
+    if (!provider||!metadataUri) return setStatus({ err:"Enter metadata URI" });
+    try {
+      setStatus({ info:"Registering ERC-8004 identity…" });
+      const signer   = await provider.getSigner();
+      const contract = new ethers.Contract(IDENTITY_REGISTRY, IDENTITY_ABI, signer);
+      const tx       = await contract.register(metadataUri);
+      setStatus({ info:"Confirming on Arc…" });
+      await tx.wait();
+      setStatus({ ok:`Agent identity registered! TX: ${fmt(tx.hash)}` });
+    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+  };
+
+  const loadIdentity = async () => {
+    const addr = checkAddr||wallet;
+    if (!addr) return;
+    try {
+      const ro       = readProvider();
+      const contract = new ethers.Contract(IDENTITY_REGISTRY, IDENTITY_ABI, ro);
+      const bal      = await contract.balanceOf(addr);
+      if (Number(bal)===0) { setStatus({ err:"No identity found" }); setIdentity(null); return; }
+      const tokenId  = await contract.tokenOfOwnerByIndex(addr,0);
+      const uri      = await contract.tokenURI(tokenId);
+      setIdentity({ tokenId:tokenId.toString(), uri, addr });
+      setStatus(null);
+    } catch(e) { setStatus({ err:"Could not load: "+e.message?.slice(0,60) }); }
+  };
+
+  return (
+    <div>
+      <Section title="Register AI agent identity" right={<Badge color={C.amber}>ERC-8004</Badge>}>
+        <div style={{ background:C.violetDim, borderRadius:10, padding:"12px 14px", marginBottom:16 }}>
+          <div style={{ fontWeight:600, color:C.violet, fontSize:13, marginBottom:4 }}>What is ERC-8004?</div>
+          <div style={{ fontSize:12, color:C.sub, lineHeight:1.5 }}>Arc's standard for AI agent onchain identity. Register a metadata URI → get an NFT identity token → build reputation on-chain.</div>
+        </div>
+        <Field label="Metadata URI (IPFS)" value={metadataUri} onChange={setMetadataUri} placeholder="ipfs://…" hint="JSON with agent name, capabilities, version"/>
+        <Alert status={status}/>
+        <Btn onClick={registerIdentity} disabled={!wallet} style={{ width:"100%" }}>Register identity on Arc</Btn>
+      </Section>
+
+      <Section title="Check agent identity">
+        <Field label="Wallet address (leave blank for yours)" value={checkAddr} onChange={setCheckAddr} placeholder={wallet||"0x…"} mono/>
+        <Btn onClick={loadIdentity} variant="ghost" style={{ width:"100%", marginBottom:4 }}>Load identity</Btn>
+        {identity && (
+          <div style={{ background:C.bg, borderRadius:10, padding:14, border:`1px solid ${C.border}`, marginTop:12 }}>
+            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:8 }}>
+              <span style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px" }}>Token ID</span>
+              <span style={{ fontSize:13, fontWeight:700, color:C.violet }}>#{identity.tokenId}</span>
+            </div>
+            <div style={{ marginBottom:8 }}>
+              <div style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:3 }}>Address</div>
+              <div style={{ fontSize:11, fontFamily:"monospace", color:C.text }}>{identity.addr}</div>
+            </div>
+            <div>
+              <div style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:3 }}>Metadata URI</div>
+              <div style={{ fontSize:11, fontFamily:"monospace", color:C.text, wordBreak:"break-all" }}>{identity.uri}</div>
+            </div>
+            <div style={{ marginTop:12, display:"flex", justifyContent:"center" }}>
+              <QRDisplay value={`arcpay:agent:${identity.addr}`} size={140}/>
+            </div>
+            <a href={`https://testnet.arcscan.app/token/${IDENTITY_REGISTRY}/instance/${identity.tokenId}`}
+              target="_blank" rel="noopener noreferrer"
+              style={{ display:"block", marginTop:10, fontSize:12, color:C.violet, textDecoration:"none", fontWeight:600, textAlign:"center" }}>
+              View on Arc Explorer →
+            </a>
+          </div>
+        )}
+      </Section>
+
+      <Section title="Deployed contracts">
+        {[
+          { label:"PaymentRouter",              addr:PAYMENT_ROUTER,      color:C.violet },
+          { label:"IdentityRegistry (ERC-8004)", addr:IDENTITY_REGISTRY,   color:C.amber  },
+          { label:"ReputationRegistry",          addr:REPUTATION_REGISTRY, color:C.pink   },
+          { label:"USDC (Arc native)",           addr:USDC_ADDRESS,        color:C.green  },
+        ].map(({ label, addr, color })=>(
+          <div key={label} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+            background:C.bg, borderRadius:10, padding:"10px 13px", border:`1px solid ${C.border}`, marginBottom:8 }}>
+            <div>
+              <div style={{ fontSize:11, fontWeight:600, color:C.sub }}>{label}</div>
+              <div style={{ fontSize:11, fontFamily:"monospace", color:C.text, marginTop:1 }}>{addr}</div>
+            </div>
+            <button onClick={()=>navigator.clipboard.writeText(addr)} style={{
+              fontSize:11, color:C.muted, background:"none", border:"none", cursor:"pointer" }}>📋</button>
+          </div>
+        ))}
+      </Section>
+    </div>
+  );
+}
+
+// ── Stats Hook ────────────────────────────────────────────────────
+function useChainStats() {
+  const [stats, setStats] = useState({ merchants:0, invoices:0, settlements:0, volume:"$0.00" });
+
+  const refresh = useCallback(async () => {
+    try {
+      const ro = readProvider();
+      const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+
+      // Get invoice count
+      const nextId = await contract.nextInvoiceId();
+      const invoices = Number(nextId);
+
+      // Get payment events
+      const direct  = await contract.queryFilter(contract.filters.DirectPayment(), -1000);
+      const settled = await contract.queryFilter(contract.filters.PaymentSettled(), -1000);
+      const merged  = [...direct, ...settled];
+
+      // Unique merchants
+      const merchantSet = new Set(merged.map(e=>e.args.merchantId));
+      const merchants = merchantSet.size;
+
+      // Total volume
+      let total = 0n;
+      merged.forEach(e => { try { total += e.args.netAmount; } catch{} });
+      const volume = "$" + Number(ethers.formatUnits(total, 6)).toLocaleString("en-US", { maximumFractionDigits:2 });
+
+      setStats({ merchants, invoices, settlements:merged.length, volume });
+    } catch(e) { /* silent */ }
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  return { stats, refresh };
+}
+
+// ── Main App ──────────────────────────────────────────────────────
+export default function App() {
+  const [tab,        setTab]        = useState("merchant");
+  const [wallet,     setWallet]     = useState(null);
+  const [balance,    setBalance]    = useState(null);
+  const [provider,   setProvider]   = useState(null);
+  const [connecting, setConnecting] = useState(false);
+  const [networkOk,  setNetworkOk]  = useState(false);
+  const { stats, refresh: refreshStats } = useChainStats();
+
+  useEffect(() => {
+    if (!window.ethereum) return;
+    const onChain    = () => { setWallet(null); setProvider(null); setBalance(null); setNetworkOk(false); };
+    const onAccounts = (a) => { if (a.length===0) onChain(); };
+    window.ethereum.on("chainChanged",    onChain);
+    window.ethereum.on("accountsChanged", onAccounts);
+    return () => {
+      window.ethereum.removeListener("chainChanged",    onChain);
+      window.ethereum.removeListener("accountsChanged", onAccounts);
+    };
+  }, []);
+
+  const disconnect = () => { setWallet(null); setProvider(null); setBalance(null); setNetworkOk(false); };
+
+  const connect = async () => {
+    if (!window.ethereum) return alert("MetaMask not found");
+    setConnecting(true);
+    try {
+      await window.ethereum.request({ method:"eth_requestAccounts" });
+      const prov    = new ethers.BrowserProvider(window.ethereum);
+      const network = await prov.getNetwork();
+      const onArc   = network.chainId === ARC_CHAIN_ID_BIG;
+      if (!onArc) {
+        try {
+          await window.ethereum.request({ method:"wallet_switchEthereumChain", params:[{ chainId:ARC_CHAIN_ID_HEX }] });
+        } catch(err) {
+          if (err.code===4902) {
+            await window.ethereum.request({ method:"wallet_addEthereumChain", params:[{
+              chainId:ARC_CHAIN_ID_HEX, chainName:"Arc Testnet",
+              nativeCurrency:{ name:"USDC", symbol:"USDC", decimals:18 },
+              rpcUrls:[ARC_RPC], blockExplorerUrls:["https://testnet.arcscan.app"],
+            }]});
+          }
+        }
+        await new Promise(r=>setTimeout(r,800));
+      }
+      const prov2    = new ethers.BrowserProvider(window.ethereum);
+      const network2 = await prov2.getNetwork();
+      const signer   = await prov2.getSigner();
+      const addr     = await signer.getAddress();
+      setWallet(addr); setProvider(prov2);
+      setNetworkOk(network2.chainId === ARC_CHAIN_ID_BIG);
+      try {
+        const erc20 = new ethers.Contract(USDC_ADDRESS, ERC20_ABI, prov2);
+        const bal   = await erc20.balanceOf(addr);
+        setBalance(Number(ethers.formatUnits(bal,6)).toFixed(2));
+      } catch { setBalance("N/A"); }
+    } catch(e) { console.error("Connect error:", e); }
+    setConnecting(false);
+  };
+
+  const tabs = [
+    { id:"merchant", label:"Merchant", icon:"🏪" },
+    { id:"payer",    label:"Pay",      icon:"💳" },
+    { id:"agent",    label:"Agent",    icon:"🤖" },
+  ];
+
+  const statItems = [
+    { label:"Merchants",   value:stats.merchants   },
+    { label:"Invoices",    value:stats.invoices    },
+    { label:"Settlements", value:stats.settlements },
+    { label:"Volume",      value:stats.volume      },
+  ];
+
+  return (
+    <div style={{ minHeight:"100vh", background:C.bg, fontFamily:"'Inter',system-ui,sans-serif", color:C.text }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        *{box-sizing:border-box;margin:0;padding:0;}
+        ::-webkit-scrollbar{width:4px;}
+        ::-webkit-scrollbar-thumb{background:#D1D5DB;border-radius:99px;}
+        input::placeholder{color:#9CA3AF;}
+        button:active{opacity:0.75;}
+        @media(max-width:600px){
+          .nav-balance{display:none!important;}
+          .stats-grid{gap:16px!important;padding:10px 16px!important;}
+          .stat-pad{padding:0 12px!important;}
+          .main-content{padding:16px 16px 40px!important;}
+          .tab-label{display:none;}
+          .tab-icon{font-size:18px;}
+        }
+      `}</style>
+
+      {/* Nav */}
+      <nav style={{ background:C.navy }}>
+        <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px",
+          display:"flex", alignItems:"center", justifyContent:"space-between", height:56 }}>
+          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+            <div style={{ width:28, height:28, borderRadius:7, background:C.violet,
+              display:"flex", alignItems:"center", justifyContent:"center",
+              fontWeight:700, color:"#fff", fontSize:14 }}>A</div>
+            <span style={{ fontSize:16, fontWeight:700, color:"#fff" }}>ArcPay</span>
+            <span style={{ fontSize:10, background:"#FFFFFF18", color:"#FFFFFF88",
+              borderRadius:20, padding:"2px 8px", fontWeight:600 }}>TESTNET</span>
+          </div>
+          <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+            {wallet ? (
+              <>
+                <div className="nav-balance" style={{ textAlign:"right" }}>
+                  <div style={{ fontSize:12, fontFamily:"monospace", color:networkOk?"#6EE7B7":"#FCA5A5" }}>
+                    {networkOk?"✓ ":"⚠ "}{fmt(wallet)}
+                  </div>
+                  <div style={{ fontSize:10, color:"#FFFFFF66" }}>{balance} USDC</div>
+                </div>
+                <Btn onClick={disconnect} variant="danger" small>Disconnect</Btn>
+              </>
+            ) : (
+              <Btn onClick={connect} small disabled={connecting}
+                style={{ background:C.violet, color:"#fff", border:"none" }}>
+                {connecting?"Connecting…":"Connect wallet"}
+              </Btn>
+            )}
+          </div>
+        </div>
+      </nav>
+
+      {wallet && !networkOk && (
+        <div style={{ background:"#FEF3C7", borderBottom:"1px solid #FDE68A",
+          padding:"10px 24px", textAlign:"center", fontSize:13, color:C.amber, fontWeight:600 }}>
+          ⚠ Wrong network — please switch to Arc Testnet in MetaMask
+        </div>
+      )}
+
+      {/* Stats */}
+      <div style={{ background:C.navyMid }}>
+        <div className="stats-grid" style={{ maxWidth:900, margin:"0 auto", padding:"12px 24px",
+          display:"flex", justifyContent:"center", alignItems:"center" }}>
+          {statItems.map(({label,value},i)=>(
+            <div key={label} style={{ display:"flex", alignItems:"center" }}>
+              <div className="stat-pad" style={{ textAlign:"center", padding:"0 28px" }}>
+                <div style={{ fontSize:18, fontWeight:700, color:"#fff" }}>{value}</div>
+                <div style={{ fontSize:9, color:"#FFFFFF55", textTransform:"uppercase", letterSpacing:"1.2px" }}>{label}</div>
+              </div>
+              {i<3 && <div style={{ width:1, height:28, background:"#FFFFFF18" }}/>}
+            </div>
+          ))}
+          <button onClick={refreshStats} style={{ marginLeft:12, background:"none", border:`1px solid #FFFFFF22`,
+            color:"#FFFFFF55", borderRadius:8, padding:"4px 8px", cursor:"pointer", fontSize:11 }}>↻</button>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div style={{ background:C.panel, borderBottom:`1px solid ${C.border}`, position:"sticky", top:0, zIndex:50 }}>
+        <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px", display:"flex" }}>
+          {tabs.map(t=>(
+            <button key={t.id} onClick={()=>setTab(t.id)} style={{
+              padding:"14px 20px", border:"none", background:"transparent",
+              cursor:"pointer", fontFamily:"inherit", fontWeight:600, fontSize:14,
+              color:tab===t.id?C.violet:C.muted,
+              borderBottom:`2.5px solid ${tab===t.id?C.violet:"transparent"}`,
+              display:"flex", alignItems:"center", gap:6,
+            }}>
+              <span className="tab-icon">{t.icon}</span>
+              <span className="tab-label">{t.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="main-content" style={{ maxWidth:900, margin:"0 auto", padding:"24px 24px 60px" }}>
+        {!wallet && (
+          <div style={{ background:C.violetLt, border:`1px solid ${C.violet}33`,
+            borderRadius:12, padding:"12px 16px", marginBottom:20, fontSize:13, color:C.violet, fontWeight:500 }}>
+            ⚡ Connect your wallet — auto-switches to Arc Testnet
+          </div>
+        )}
+        {tab==="merchant" && <MerchantTab wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
+        {tab==="payer"    && <PayerTab    wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
+        {tab==="agent"    && <AgentTab    wallet={wallet} provider={provider}/>}
+      </div>
+
+      {/* Footer */}
+      <div style={{ borderTop:`1px solid ${C.border}`, padding:"14px 24px",
+        display:"flex", justifyContent:"center", gap:16, fontSize:11, color:C.muted,
+        flexWrap:"wrap" }}>
+        <span>Arc L1 · Chain 5042002</span><span>·</span>
+        <span>USDC 0x3600…0000</span><span>·</span>
+        <span>rpc.testnet.arc.network</span><span>·</span>
+        <Badge color={C.amber}>ERC-8004/8183</Badge>
+      </div>
+    </div>
+  );
+}
