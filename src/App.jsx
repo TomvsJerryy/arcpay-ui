@@ -1,5 +1,10 @@
 import * as ethers from "ethers";
 import { useState, useEffect, useCallback } from "react";
+import { AppKit } from "@circle-fin/app-kit";
+import { createViemAdapterFromProvider } from "@circle-fin/adapter-viem-v2";
+
+// ── Singletons ────────────────────────────────────────────────────
+const appKit = new AppKit();
 
 // ── Contracts ─────────────────────────────────────────────────────
 const PAYMENT_ROUTER      = "0xc3ADE2D278DdcA8Afbf121bCAe965cA846f30303";
@@ -18,7 +23,6 @@ const ROUTER_ABI = [
   "function pay(bytes32 merchantId, address token, uint256 amount, bytes32 memoHash) external",
   "function getInvoice(uint256 invoiceId) external view returns (tuple(bytes32 merchantId, address token, uint256 amount, uint256 expiresAt, bool paid))",
   "function nextInvoiceId() external view returns (uint256)",
-  "function feeBps() external view returns (uint256)",
   "event MerchantRegistered(bytes32 indexed merchantId, address indexed addr, string name, address preferredToken)",
   "event PaymentSettled(uint256 indexed invoiceId, address indexed payer, bytes32 indexed merchantId, address token, uint256 netAmount, uint256 fee, bytes32 memoHash)",
   "event DirectPayment(address indexed payer, bytes32 indexed merchantId, address token, uint256 netAmount, uint256 fee, bytes32 memoHash)",
@@ -38,12 +42,10 @@ const IDENTITY_ABI = [
 ];
 
 // ── Helpers ───────────────────────────────────────────────────────
-const fmt    = (a) => a ? `${a.slice(0,6)}…${a.slice(-4)}` : "";
-const fmtAmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 4 });
+const fmt     = (a) => a ? `${a.slice(0,6)}…${a.slice(-4)}` : "";
+const fmtAmt  = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits:4 });
 const calcMid = (addr, name) =>
   ethers.keccak256(ethers.solidityPacked(["address","string"], [addr, name]));
-
-// Read-only provider (no wallet needed)
 const readProvider = () => new ethers.JsonRpcProvider(ARC_RPC);
 
 // ── Design ────────────────────────────────────────────────────────
@@ -74,7 +76,6 @@ function Btn({ children, onClick, variant="primary", disabled, small, style={} }
     soft:   { background:C.violetLt, color:C.violet, border:"none" },
     danger: { background:"#FEF2F2", color:C.red, border:`1px solid ${C.red}33` },
     outline:{ background:"transparent", color:C.sub, border:`1.5px solid ${C.border}` },
-    green:  { background:C.green, color:"#fff", border:"none" },
   };
   return (
     <button onClick={disabled?undefined:onClick} style={{
@@ -122,10 +123,9 @@ function TokenPills({ value, onChange }) {
   );
 }
 
-function Section({ title, right, children, accent }) {
+function Section({ title, right, children }) {
   return (
-    <div style={{ background:C.panel, borderRadius:16,
-      border:`1px solid ${accent?C.violet+"44":C.border}`,
+    <div style={{ background:C.panel, borderRadius:16, border:`1px solid ${C.border}`,
       overflow:"hidden", boxShadow:"0 1px 3px rgba(0,0,0,0.06)", marginBottom:14 }}>
       <div style={{ padding:"14px 20px", borderBottom:`1px solid ${C.border}`,
         display:"flex", alignItems:"center", justifyContent:"space-between" }}>
@@ -166,17 +166,12 @@ function TxRow({ tx }) {
   );
 }
 
-// ── QR Code (SVG-based, no library needed) ────────────────────────
 function QRDisplay({ value, size=160 }) {
-  // Simple QR-like display using URL encoded data
   const url = `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(value)}&bgcolor=ffffff&color=0f1629&margin=2`;
   return (
     <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:8 }}>
       <img src={url} alt="QR Code" width={size} height={size}
         style={{ borderRadius:8, border:`1px solid ${C.border}` }}/>
-      <div style={{ fontSize:10, color:C.muted, textAlign:"center", maxWidth:size, wordBreak:"break-all", fontFamily:"monospace" }}>
-        {value.length > 40 ? value.slice(0,40)+"…" : value}
-      </div>
     </div>
   );
 }
@@ -219,14 +214,13 @@ function MerchantTab({ wallet, provider, onStatsChange }) {
       const contract  = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
       const tx        = await contract.createInvoice(myMid, tokenAddr, ethers.parseUnits(invoiceAmount,6), 3600);
       await tx.wait();
-      // Get invoice ID
-      const ro = readProvider();
-      const c2 = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+      const ro   = readProvider();
+      const c2   = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
       const next = await c2.nextInvoiceId();
-      const invoiceId = Number(next) - 1;
-      setLastInvoiceId(invoiceId);
+      const id   = Number(next) - 1;
+      setLastInvoiceId(id);
       setShowQR(true);
-      setStatus({ ok:`Invoice #${invoiceId} created! Expires in 1h.` });
+      setStatus({ ok:`Invoice #${id} created! Expires in 1h.` });
       onStatsChange?.();
     } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
   };
@@ -271,7 +265,7 @@ function MerchantTab({ wallet, provider, onStatsChange }) {
           </button>
         }>
           <Field label="Amount (USDC)" value={invoiceAmount} onChange={setInvoiceAmount} placeholder="10.00" hint="Invoice expires in 1 hour"/>
-          <Btn onClick={createInvoice} disabled={!wallet} variant="ghost" style={{ width:"100%", marginBottom: showQR&&lastInvoiceId!==null?16:0 }}>
+          <Btn onClick={createInvoice} disabled={!wallet} variant="ghost" style={{ width:"100%", marginBottom:showQR&&lastInvoiceId!==null?16:0 }}>
             Create invoice
           </Btn>
           {showQR && lastInvoiceId !== null && (
@@ -440,9 +434,7 @@ function PayerTab({ wallet, provider, onStatsChange }) {
           <Field label="Invoice ID" value={invoiceId} onChange={v=>{setInvoiceId(v);setInvoiceInfo(null);}} placeholder="0"/>
           {invoiceInfo && (
             <div style={{ background:C.violetDim, borderRadius:8, padding:"12px 14px", marginBottom:12 }}>
-              <div style={{ fontSize:14, fontWeight:700, color:C.text, marginBottom:6 }}>
-                {invoiceInfo.amount} USDC
-              </div>
+              <div style={{ fontSize:14, fontWeight:700, color:C.text, marginBottom:6 }}>{invoiceInfo.amount} USDC</div>
               <div style={{ display:"flex", gap:8, alignItems:"center" }}>
                 <span style={{ fontSize:12, color:C.sub }}>Status:</span>
                 {invoiceInfo.paid?<Badge color={C.red}>Paid</Badge>
@@ -471,6 +463,125 @@ function PayerTab({ wallet, provider, onStatsChange }) {
           </div>
           <Alert status={status}/>
           <Btn onClick={payToWallet} disabled={!wallet} style={{ width:"100%" }}>Send tokens</Btn>
+        </Section>
+      )}
+    </div>
+  );
+}
+
+// ── Bridge Tab ────────────────────────────────────────────────────
+const BRIDGE_CHAINS = [
+  { id:"Ethereum_Sepolia", label:"Ethereum Sepolia", icon:"⟠" },
+  { id:"Base_Sepolia",     label:"Base Sepolia",     icon:"🔵" },
+  { id:"Arbitrum_Sepolia", label:"Arbitrum Sepolia", icon:"🟣" },
+  { id:"Arc_Testnet",      label:"Arc Testnet",      icon:"⚡" },
+];
+
+function BridgeTab({ wallet }) {
+  const [fromChain, setFromChain] = useState("Base_Sepolia");
+  const [toChain,   setToChain]   = useState("Arc_Testnet");
+  const [amount,    setAmount]    = useState("");
+  const [status,    setStatus]    = useState(null);
+  const [steps,     setSteps]     = useState([]);
+
+  const bridge = async () => {
+    if (!wallet || !amount) return setStatus({ err:"Connect wallet and enter amount" });
+    if (fromChain === toChain) return setStatus({ err:"Source and destination must be different" });
+    try {
+      setStatus({ info:"Creating wallet adapter…" });
+      setSteps([]);
+
+      // Per docs: discover EIP-6963 provider, create adapter
+      const adapter = await createViemAdapterFromProvider({ provider: window.ethereum });
+
+      // Subscribe to events
+      appKit.on("*", (payload) => {
+        console.log("Bridge event:", payload);
+      });
+
+      setStatus({ info:`Bridging ${amount} USDC: ${fromChain} → ${toChain}…` });
+
+      let result = await appKit.bridge({
+        from: { adapter, chain: fromChain },
+        to:   { adapter, chain: toChain },
+        amount,
+      });
+
+      // Retry once on error per docs recommendation
+      if (result.state === "error") {
+        setStatus({ info:"Retrying bridge…" });
+        result = await appKit.retryBridge(result, { from: adapter, to: adapter });
+      }
+
+      if (result.steps) setSteps(result.steps);
+
+      if (result.state === "success") {
+        setStatus({ ok:`Bridged ${amount} USDC to ${toChain} successfully!` });
+      } else {
+        setStatus({ err:`Bridge ended with state: ${result.state}` });
+      }
+    } catch(e) {
+      setStatus({ err: e.message?.slice(0, 200) });
+    }
+  };
+
+  const ChainSelect = ({ label, value, onChange, exclude }) => (
+    <div style={{ flex:1 }}>
+      <div style={{ fontSize:11, fontWeight:600, color:C.sub, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:6 }}>{label}</div>
+      <select value={value} onChange={e=>onChange(e.target.value)}
+        style={{ width:"100%", padding:"10px 13px", borderRadius:10, fontSize:13,
+          border:`1.5px solid ${C.border}`, background:C.bg, color:C.text,
+          outline:"none", cursor:"pointer", fontFamily:"inherit" }}>
+        {BRIDGE_CHAINS.filter(c=>c.id!==exclude).map(c=>(
+          <option key={c.id} value={c.id}>{c.icon} {c.label}</option>
+        ))}
+      </select>
+    </div>
+  );
+
+  return (
+    <div>
+      <Section title="🌉 Bridge USDC to Arc" right={<Badge color={C.violet}>CCTP v2</Badge>}>
+        <div style={{ background:C.violetDim, borderRadius:10, padding:"12px 14px", marginBottom:16, fontSize:12, color:C.sub, lineHeight:1.6 }}>
+          Bridge native USDC from any supported chain to Arc Testnet via <strong style={{ color:C.violet }}>Circle CCTP v2</strong>.
+          No wrapping — 1:1 native USDC arrives on Arc. Make sure your wallet has USDC + gas on the source chain.
+        </div>
+
+        <div style={{ display:"flex", gap:12, marginBottom:16, alignItems:"flex-end" }}>
+          <ChainSelect label="From chain" value={fromChain} onChange={setFromChain} exclude={toChain}/>
+          <button onClick={()=>{const tmp=fromChain;setFromChain(toChain);setToChain(tmp);}} style={{fontSize:20,paddingBottom:12,color:C.violet,background:"none",border:"none",cursor:"pointer",fontWeight:600}}>⇄</button>
+          <ChainSelect label="To chain" value={toChain} onChange={setToChain} exclude={fromChain}/>
+        </div>
+
+        <Field label="Amount (USDC)" value={amount} onChange={setAmount} placeholder="1.00"
+          hint="Min 1 USDC. Make sure source wallet has USDC + gas for source chain."/>
+
+        <Alert status={status}/>
+        <Btn onClick={bridge} disabled={!wallet} style={{ width:"100%" }}>
+          Bridge {amount||"USDC"} → {BRIDGE_CHAINS.find(c=>c.id===toChain)?.icon} {BRIDGE_CHAINS.find(c=>c.id===toChain)?.label}
+        </Btn>
+      </Section>
+
+      {steps.length > 0 && (
+        <Section title="Bridge progress">
+          {steps.map((step, i) => (
+            <div key={i} style={{ display:"flex", alignItems:"center", gap:10, padding:"10px 0",
+              borderBottom:i<steps.length-1?`1px solid ${C.border}`:"none" }}>
+              <span style={{ fontSize:18, minWidth:24 }}>
+                {step.state==="success"?"✅":step.state==="pending"?"⏳":"⭕"}
+              </span>
+              <div style={{ flex:1 }}>
+                <div style={{ fontSize:13, fontWeight:600, color:C.text, textTransform:"capitalize" }}>{step.name}</div>
+                {step.txHash && <div style={{ fontSize:11, fontFamily:"monospace", color:C.muted }}>{fmt(step.txHash)}</div>}
+              </div>
+              {step.explorerUrl && (
+                <a href={step.explorerUrl} target="_blank" rel="noopener noreferrer"
+                  style={{ fontSize:11, color:C.violet, textDecoration:"none", fontWeight:600, whiteSpace:"nowrap" }}>
+                  View tx →
+                </a>
+              )}
+            </div>
+          ))}
         </Section>
       )}
     </div>
@@ -541,9 +652,6 @@ function AgentTab({ wallet, provider }) {
               <div style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:3 }}>Metadata URI</div>
               <div style={{ fontSize:11, fontFamily:"monospace", color:C.text, wordBreak:"break-all" }}>{identity.uri}</div>
             </div>
-            <div style={{ marginTop:12, display:"flex", justifyContent:"center" }}>
-              <QRDisplay value={`arcpay:agent:${identity.addr}`} size={140}/>
-            </div>
             <a href={`https://testnet.arcscan.app/token/${IDENTITY_REGISTRY}/instance/${identity.tokenId}`}
               target="_blank" rel="noopener noreferrer"
               style={{ display:"block", marginTop:10, fontSize:12, color:C.violet, textDecoration:"none", fontWeight:600, textAlign:"center" }}>
@@ -555,10 +663,10 @@ function AgentTab({ wallet, provider }) {
 
       <Section title="Deployed contracts">
         {[
-          { label:"PaymentRouter",              addr:PAYMENT_ROUTER,      color:C.violet },
-          { label:"IdentityRegistry (ERC-8004)", addr:IDENTITY_REGISTRY,   color:C.amber  },
-          { label:"ReputationRegistry",          addr:REPUTATION_REGISTRY, color:C.pink   },
-          { label:"USDC (Arc native)",           addr:USDC_ADDRESS,        color:C.green  },
+          { label:"PaymentRouter",               addr:PAYMENT_ROUTER,      color:C.violet },
+          { label:"IdentityRegistry (ERC-8004)",  addr:IDENTITY_REGISTRY,   color:C.amber  },
+          { label:"ReputationRegistry (ERC-8004)",addr:REPUTATION_REGISTRY, color:C.pink   },
+          { label:"USDC (Arc native)",            addr:USDC_ADDRESS,        color:C.green  },
         ].map(({ label, addr, color })=>(
           <div key={label} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
             background:C.bg, borderRadius:10, padding:"10px 13px", border:`1px solid ${C.border}`, marginBottom:8 }}>
@@ -581,33 +689,22 @@ function useChainStats() {
 
   const refresh = useCallback(async () => {
     try {
-      const ro = readProvider();
+      const ro       = readProvider();
       const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
-
-      // Get invoice count
-      const nextId = await contract.nextInvoiceId();
+      const nextId   = await contract.nextInvoiceId();
       const invoices = Number(nextId);
-
-      // Get payment events
-      const direct  = await contract.queryFilter(contract.filters.DirectPayment(), -1000);
-      const settled = await contract.queryFilter(contract.filters.PaymentSettled(), -1000);
-      const merged  = [...direct, ...settled];
-
-      // Unique merchants
+      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), -50000);
+      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), -50000);
+      const merged   = [...direct, ...settled];
       const merchantSet = new Set(merged.map(e=>e.args.merchantId));
-      const merchants = merchantSet.size;
-
-      // Total volume
       let total = 0n;
       merged.forEach(e => { try { total += e.args.netAmount; } catch{} });
-      const volume = "$" + Number(ethers.formatUnits(total, 6)).toLocaleString("en-US", { maximumFractionDigits:2 });
-
-      setStats({ merchants, invoices, settlements:merged.length, volume });
+      const volume = "$"+Number(ethers.formatUnits(total,6)).toLocaleString("en-US",{ maximumFractionDigits:2 });
+      setStats({ merchants:merchantSet.size, invoices, settlements:merged.length, volume });
     } catch(e) { /* silent */ }
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
-
   return { stats, refresh };
 }
 
@@ -675,6 +772,7 @@ export default function App() {
   const tabs = [
     { id:"merchant", label:"Merchant", icon:"🏪" },
     { id:"payer",    label:"Pay",      icon:"💳" },
+    { id:"bridge",   label:"Bridge",   icon:"🌉" },
     { id:"agent",    label:"Agent",    icon:"🤖" },
   ];
 
@@ -692,19 +790,17 @@ export default function App() {
         *{box-sizing:border-box;margin:0;padding:0;}
         ::-webkit-scrollbar{width:4px;}
         ::-webkit-scrollbar-thumb{background:#D1D5DB;border-radius:99px;}
-        input::placeholder{color:#9CA3AF;}
+        input::placeholder,select{color:#9CA3AF;}
         button:active{opacity:0.75;}
         @media(max-width:600px){
           .nav-balance{display:none!important;}
-          .stats-grid{gap:16px!important;padding:10px 16px!important;}
-          .stat-pad{padding:0 12px!important;}
+          .stats-grid{gap:8px!important;padding:10px 16px!important;}
+          .stat-pad{padding:0 10px!important;}
           .main-content{padding:16px 16px 40px!important;}
           .tab-label{display:none;}
-          .tab-icon{font-size:18px;}
         }
       `}</style>
 
-      {/* Nav */}
       <nav style={{ background:C.navy }}>
         <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px",
           display:"flex", alignItems:"center", justifyContent:"space-between", height:56 }}>
@@ -744,7 +840,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Stats */}
       <div style={{ background:C.navyMid }}>
         <div className="stats-grid" style={{ maxWidth:900, margin:"0 auto", padding:"12px 24px",
           display:"flex", justifyContent:"center", alignItems:"center" }}>
@@ -757,30 +852,29 @@ export default function App() {
               {i<3 && <div style={{ width:1, height:28, background:"#FFFFFF18" }}/>}
             </div>
           ))}
-          <button onClick={refreshStats} style={{ marginLeft:12, background:"none", border:`1px solid #FFFFFF22`,
-            color:"#FFFFFF55", borderRadius:8, padding:"4px 8px", cursor:"pointer", fontSize:11 }}>↻</button>
+          <button onClick={refreshStats} style={{ marginLeft:12, background:"none",
+            border:`1px solid #FFFFFF22`, color:"#FFFFFF55", borderRadius:8,
+            padding:"4px 8px", cursor:"pointer", fontSize:11 }}>↻</button>
         </div>
       </div>
 
-      {/* Tabs */}
       <div style={{ background:C.panel, borderBottom:`1px solid ${C.border}`, position:"sticky", top:0, zIndex:50 }}>
         <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px", display:"flex" }}>
           {tabs.map(t=>(
             <button key={t.id} onClick={()=>setTab(t.id)} style={{
-              padding:"14px 20px", border:"none", background:"transparent",
+              padding:"14px 18px", border:"none", background:"transparent",
               cursor:"pointer", fontFamily:"inherit", fontWeight:600, fontSize:14,
               color:tab===t.id?C.violet:C.muted,
               borderBottom:`2.5px solid ${tab===t.id?C.violet:"transparent"}`,
               display:"flex", alignItems:"center", gap:6,
             }}>
-              <span className="tab-icon">{t.icon}</span>
+              <span>{t.icon}</span>
               <span className="tab-label">{t.label}</span>
             </button>
           ))}
         </div>
       </div>
 
-      {/* Content */}
       <div className="main-content" style={{ maxWidth:900, margin:"0 auto", padding:"24px 24px 60px" }}>
         {!wallet && (
           <div style={{ background:C.violetLt, border:`1px solid ${C.violet}33`,
@@ -790,13 +884,12 @@ export default function App() {
         )}
         {tab==="merchant" && <MerchantTab wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
         {tab==="payer"    && <PayerTab    wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
+        {tab==="bridge"   && <BridgeTab   wallet={wallet}/>}
         {tab==="agent"    && <AgentTab    wallet={wallet} provider={provider}/>}
       </div>
 
-      {/* Footer */}
       <div style={{ borderTop:`1px solid ${C.border}`, padding:"14px 24px",
-        display:"flex", justifyContent:"center", gap:16, fontSize:11, color:C.muted,
-        flexWrap:"wrap" }}>
+        display:"flex", justifyContent:"center", gap:16, fontSize:11, color:C.muted, flexWrap:"wrap" }}>
         <span>Arc L1 · Chain 5042002</span><span>·</span>
         <span>USDC 0x3600…0000</span><span>·</span>
         <span>rpc.testnet.arc.network</span><span>·</span>

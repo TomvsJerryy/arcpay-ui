@@ -10,12 +10,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@circle-fin/adapter-viem-v2": "^1.11.2",
-    "@circle-fin/app-kit": "^1.7.0",
+    "@circle-fin/adapter-ethers-v6": "^1.9.1",
+    "@circle-fin/adapter-viem-v2": "^1.12.1",
+    "@circle-fin/app-kit": "^1.8.1",
+    "@circle-fin/unified-balance-kit": "^1.2.1",
     "ethers": "^6.17.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "viem": "^2.53.1"
+    "viem": "^2.54.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
