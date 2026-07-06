@@ -12,7 +12,7 @@ const USDC_ADDRESS        = "0x3600000000000000000000000000000000000000";
 const EURC_ADDRESS        = "0x89B50855Aa3bE2F677cD6303Cec089B5F319D72a";
 const IDENTITY_REGISTRY   = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
 const REPUTATION_REGISTRY = "0x8004B663056A597Dffe9eCcC1965A193B7388713";
-const ARC_CHAIN_ID_HEX    = "0x4cef12";
+const ARC_CHAIN_ID_HEX    = "0x4CEF12";
 const ARC_CHAIN_ID_BIG    = 5042002n;
 const ARC_RPC             = "https://rpc.testnet.arc.network";
 
@@ -549,7 +549,7 @@ function BridgeTab({ wallet }) {
 
         <div style={{ display:"flex", gap:12, marginBottom:16, alignItems:"flex-end" }}>
           <ChainSelect label="From chain" value={fromChain} onChange={setFromChain} exclude={toChain}/>
-          <button onClick={()=>{const tmp=fromChain;setFromChain(toChain);setToChain(tmp);}} style={{fontSize:20,paddingBottom:12,color:C.violet,background:"none",border:"none",cursor:"pointer",fontWeight:600}}>⇄</button>
+          <div style={{ fontSize:20, paddingBottom:12, color:C.muted, fontWeight:300 }}>→</div>
           <ChainSelect label="To chain" value={toChain} onChange={setToChain} exclude={fromChain}/>
         </div>
 
@@ -683,6 +683,254 @@ function AgentTab({ wallet, provider }) {
   );
 }
 
+
+// ── x402 Tab ──────────────────────────────────────────────────────
+const X402_SERVER = "http://localhost:3001";
+const X402_MERCHANT = "0xA4cf5E5d4296C998eD66AE4673E14c8C0919832A";
+
+const X402_ENDPOINTS = [
+  { id:"price",   method:"GET",  path:"/api/price",   label:"💰 Crypto Prices", price:"$0.01",  desc:"Real-time price data" },
+  { id:"weather", method:"GET",  path:"/api/weather", label:"🌤 Weather",        price:"$0.005", desc:"Weather in HCMC"      },
+  { id:"ai",      method:"POST", path:"/api/ai",      label:"🤖 AI Assistant",  price:"$0.02",  desc:"Pay-per-question AI"  },
+];
+
+function X402Tab({ wallet, provider }) {
+  const [selected,   setSelected]   = useState("price");
+  const [question,   setQuestion]   = useState("");
+  const [status,     setStatus]     = useState(null);
+  const [result,     setResult]     = useState(null);
+  const [serverInfo, setServerInfo] = useState(null);
+
+  // Load server info on mount
+  useEffect(() => {
+    fetch(X402_SERVER + "/health")
+      .then(r => r.json())
+      .then(setServerInfo)
+      .catch(() => setServerInfo(null));
+  }, []);
+
+  const callEndpoint = async () => {
+    if (!provider || !wallet) return setStatus({ err: "Connect wallet first" });
+    const ep = X402_ENDPOINTS.find(e => e.id === selected);
+    if (!ep) return;
+
+    try {
+      setStatus({ info: `Calling ${ep.path} — checking price…` });
+      setResult(null);
+
+      // Step 1: Initial request to get 402 + payment instructions
+      const initRes = await fetch(X402_SERVER + ep.path, {
+        method: ep.method,
+        headers: { "Content-Type": "application/json" },
+        body: ep.method === "POST" ? JSON.stringify({ question: question || "What is Arc?" }) : undefined,
+      });
+
+      if (initRes.status !== 402) {
+        const data = await initRes.json();
+        setResult(data);
+        setStatus({ ok: "Response received (no payment needed)" });
+        return;
+      }
+
+      const paymentReq = await initRes.json();
+      const accept = paymentReq.accepts?.[0];
+      if (!accept) throw new Error("No payment instructions received");
+
+      setStatus({ info: `Server requires ${ep.price} USDC — approving…` });
+
+      // Step 2: Create EIP-3009 payment authorization
+      const signer   = await provider.getSigner();
+      const from     = await signer.getAddress();
+      const amount   = BigInt(accept.maxAmountRequired);
+      const deadline = Math.floor(Date.now() / 1000) + 300;
+      const nonce    = ethers.hexlify(ethers.randomBytes(32));
+
+      // Sign EIP-712 transferWithAuthorization
+      const domain = {
+        name:              "USD Coin",
+        version:           "2",
+        chainId:           ARC_CHAIN_ID_BIG,
+        verifyingContract: USDC_ADDRESS,
+      };
+      const types = {
+        TransferWithAuthorization: [
+          { name: "from",        type: "address" },
+          { name: "to",          type: "address" },
+          { name: "value",       type: "uint256" },
+          { name: "validAfter",  type: "uint256" },
+          { name: "validBefore", type: "uint256" },
+          { name: "nonce",       type: "bytes32" },
+        ],
+      };
+      const message = {
+        from,
+        to:          X402_MERCHANT,
+        value:       amount,
+        validAfter:  0,
+        validBefore: deadline,
+        nonce,
+      };
+
+      setStatus({ info: "Signing payment authorization…" });
+      const signature = await signer.signTypedData(domain, types, message);
+      const { v, r, s } = ethers.Signature.from(signature);
+
+      // Step 3: Build X-PAYMENT header
+      const paymentPayload = {
+        from,
+        to:          X402_MERCHANT,
+        value:       amount.toString(),
+        validAfter:  "0",
+        validBefore: deadline.toString(),
+        nonce,
+        v, r, s,
+        signature,
+        scheme:  "exact",
+        network: `eip155:${Number(ARC_CHAIN_ID_BIG)}`,
+      };
+      const xPayment = btoa(JSON.stringify(paymentPayload));
+
+      setStatus({ info: "Sending payment + request…" });
+
+      // Step 4: Retry with X-PAYMENT header
+      const paidRes = await fetch(X402_SERVER + ep.path, {
+        method:  ep.method,
+        headers: {
+          "Content-Type": "application/json",
+          "X-PAYMENT":     xPayment,
+        },
+        body: ep.method === "POST" ? JSON.stringify({ question: question || "What is Arc?" }) : undefined,
+      });
+
+      if (!paidRes.ok) {
+        const err = await paidRes.json();
+        throw new Error(err.error || "Payment rejected");
+      }
+
+      const data = await paidRes.json();
+      setResult(data);
+      setStatus({ ok: `✓ Paid ${ep.price} USDC via x402 — data received!` });
+
+    } catch(e) {
+      setStatus({ err: e.message?.slice(0, 150) });
+    }
+  };
+
+  const ep = X402_ENDPOINTS.find(e => e.id === selected);
+
+  return (
+    <div>
+      {/* Server status */}
+      <div style={{ background: serverInfo ? "#ECFDF5" : "#FEF2F2",
+        border: `1px solid ${serverInfo ? C.green+"33" : C.red+"33"}`,
+        borderRadius:10, padding:"10px 14px", marginBottom:14,
+        display:"flex", alignItems:"center", gap:8, fontSize:12 }}>
+        <span style={{ fontSize:16 }}>{serverInfo ? "🟢" : "🔴"}</span>
+        <div>
+          <span style={{ fontWeight:600, color: serverInfo ? C.green : C.red }}>
+            {serverInfo ? "x402 Server Online" : "x402 Server Offline"}
+          </span>
+          <span style={{ color:C.muted, marginLeft:8 }}>localhost:3001</span>
+        </div>
+        {serverInfo && (
+          <span style={{ marginLeft:"auto", color:C.muted, fontSize:11 }}>
+            {serverInfo.endpoints?.length} paid endpoints
+          </span>
+        )}
+      </div>
+
+      <Section title="🔌 x402 Pay-per-use APIs" right={<Badge color={C.violet}>x402</Badge>}>
+        <div style={{ background:C.violetDim, borderRadius:10, padding:"10px 14px", marginBottom:16, fontSize:12, color:C.sub, lineHeight:1.6 }}>
+          <strong style={{ color:C.violet }}>How x402 works:</strong> Agent calls API → server returns 402 → agent signs EIP-3009 payment → retries with X-PAYMENT header → gets data. No account, no API key — just USDC.
+        </div>
+
+        {/* Endpoint selector */}
+        <div style={{ display:"flex", gap:8, marginBottom:16 }}>
+          {X402_ENDPOINTS.map(e => (
+            <button key={e.id} onClick={()=>{setSelected(e.id);setResult(null);setStatus(null);}} style={{
+              flex:1, padding:"10px 8px", borderRadius:10,
+              border:`1.5px solid ${selected===e.id?C.violet:C.border}`,
+              background:selected===e.id?C.violetDim:C.panel,
+              color:selected===e.id?C.violet:C.sub,
+              fontWeight:600, fontSize:11, cursor:"pointer", fontFamily:"inherit",
+              textAlign:"center",
+            }}>
+              <div>{e.label}</div>
+              <div style={{ fontSize:10, color:selected===e.id?C.violet:C.muted, marginTop:2 }}>{e.price}</div>
+            </button>
+          ))}
+        </div>
+
+        {/* Question input for AI */}
+        {selected === "ai" && (
+          <Field label="Your question" value={question} onChange={setQuestion}
+            placeholder="What is Arc? What is x402? What is ArcPay?"
+            hint="Ask anything — $0.02 USDC per question"/>
+        )}
+
+        {/* Payment flow visualization */}
+        <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:16, padding:"10px 14px",
+          background:C.bg, borderRadius:10, border:`1px solid ${C.border}`, fontSize:11 }}>
+          <span style={{ color:C.sub }}>Flow:</span>
+          <Badge color={C.muted}>1. Call API</Badge>
+          <span style={{ color:C.muted }}>→</span>
+          <Badge color={C.amber}>2. Get 402</Badge>
+          <span style={{ color:C.muted }}>→</span>
+          <Badge color={C.violet}>3. Sign EIP-3009</Badge>
+          <span style={{ color:C.muted }}>→</span>
+          <Badge color={C.green}>4. Get data</Badge>
+        </div>
+
+        <Alert status={status}/>
+        <Btn onClick={callEndpoint} disabled={!wallet} style={{ width:"100%" }}>
+          {ep ? `Pay ${ep.price} USDC & call ${ep.path}` : "Select endpoint"}
+        </Btn>
+      </Section>
+
+      {/* Result display */}
+      {result && (
+        <Section title="API Response" right={<Badge color={C.green}>200 OK</Badge>}>
+          <div style={{ display:"flex", gap:8, marginBottom:12 }}>
+            <Badge color={C.violet}>x402</Badge>
+            <Badge color={C.green}>Paid: {result.cost}</Badge>
+            <Badge color={C.sub}>Arc Testnet</Badge>
+          </div>
+          <pre style={{ background:C.bg, border:`1px solid ${C.border}`, borderRadius:10,
+            padding:14, fontSize:11, overflow:"auto", color:C.text,
+            fontFamily:"'SF Mono','Fira Code',monospace", maxHeight:300, whiteSpace:"pre-wrap" }}>
+            {JSON.stringify(result.data, null, 2)}
+          </pre>
+          {result.paidBy && (
+            <div style={{ marginTop:8, fontSize:11, color:C.muted }}>
+              Paid by: <span style={{ fontFamily:"monospace", color:C.violet }}>{fmt(result.paidBy)}</span>
+            </div>
+          )}
+        </Section>
+      )}
+
+      {/* Info */}
+      <Section title="About x402 on Arc">
+        <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+          {[
+            { icon:"⚡", title:"Sub-second settlement", desc:"Arc's 0.48s finality makes micropayments viable — no waiting." },
+            { icon:"💳", title:"USDC as gas", desc:"No ETH needed. Agents pay for API calls in USDC — one token for everything." },
+            { icon:"🤖", title:"Agent-native", desc:"AI agents autonomously discover pricing, sign payments, and access data — no human needed." },
+            { icon:"🔑", title:"No API key", desc:"x402 replaces API keys with cryptographic payments. Anyone with USDC can access." },
+          ].map(({ icon, title, desc }) => (
+            <div key={title} style={{ display:"flex", gap:12, padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
+              <span style={{ fontSize:20, minWidth:28 }}>{icon}</span>
+              <div>
+                <div style={{ fontSize:13, fontWeight:600, color:C.text }}>{title}</div>
+                <div style={{ fontSize:12, color:C.sub, marginTop:2 }}>{desc}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
 // ── Stats Hook ────────────────────────────────────────────────────
 function useChainStats() {
   const [stats, setStats] = useState({ merchants:0, invoices:0, settlements:0, volume:"$0.00" });
@@ -740,20 +988,7 @@ export default function App() {
       const prov    = new ethers.BrowserProvider(window.ethereum);
       const network = await prov.getNetwork();
       const onArc   = network.chainId === ARC_CHAIN_ID_BIG;
-      if (!onArc) {
-        try {
-          await window.ethereum.request({ method:"wallet_switchEthereumChain", params:[{ chainId:ARC_CHAIN_ID_HEX }] });
-        } catch(err) {
-          if (err.code===4902) {
-            await window.ethereum.request({ method:"wallet_addEthereumChain", params:[{
-              chainId:ARC_CHAIN_ID_HEX, chainName:"Arc Testnet",
-              nativeCurrency:{ name:"USDC", symbol:"USDC", decimals:18 },
-              rpcUrls:[ARC_RPC], blockExplorerUrls:["https://testnet.arcscan.app"],
-            }]});
-          }
-        }
-        await new Promise(r=>setTimeout(r,800));
-      }
+      // Skip auto-switch — user must be on Arc manually
       const prov2    = new ethers.BrowserProvider(window.ethereum);
       const network2 = await prov2.getNetwork();
       const signer   = await prov2.getSigner();
@@ -773,6 +1008,7 @@ export default function App() {
     { id:"merchant", label:"Merchant", icon:"🏪" },
     { id:"payer",    label:"Pay",      icon:"💳" },
     { id:"bridge",   label:"Bridge",   icon:"🌉" },
+    { id:"x402",     label:"x402",     icon:"🔌" },
     { id:"agent",    label:"Agent",    icon:"🤖" },
   ];
 
@@ -886,6 +1122,7 @@ export default function App() {
         {tab==="payer"    && <PayerTab    wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
         {tab==="bridge"   && <BridgeTab   wallet={wallet}/>}
         {tab==="agent"    && <AgentTab    wallet={wallet} provider={provider}/>}
+        {tab==="x402"     && <X402Tab     wallet={wallet} provider={provider}/>}
       </div>
 
       <div style={{ borderTop:`1px solid ${C.border}`, padding:"14px 24px",
