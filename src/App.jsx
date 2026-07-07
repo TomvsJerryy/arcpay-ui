@@ -685,7 +685,7 @@ function AgentTab({ wallet, provider }) {
 
 
 // ── x402 Tab ──────────────────────────────────────────────────────
-const X402_SERVER = "http://localhost:3001";
+const X402_SERVER = "https://arcpay-x402-jade.vercel.app";
 const X402_MERCHANT = "0xA4cf5E5d4296C998eD66AE4673E14c8C0919832A";
 
 const X402_ENDPOINTS = [
