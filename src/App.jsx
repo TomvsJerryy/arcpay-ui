@@ -11,8 +11,10 @@ const PAYMENT_ROUTER      = "0xc3ADE2D278DdcA8Afbf121bCAe965cA846f30303";
 const USDC_ADDRESS        = "0x3600000000000000000000000000000000000000";
 const EURC_ADDRESS        = "0x89B50855Aa3bE2F677cD6303Cec089B5F319D72a";
 const IDENTITY_REGISTRY   = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
+const MEMO_CONTRACT       = "0x5294E9927c3306DcBaDb03fe70b92e01cCede505";
+const MULTICALL3_FROM     = "0x522fAf9A91c41c443c66765030741e4AaCe147D0";
 const REPUTATION_REGISTRY = "0x8004B663056A597Dffe9eCcC1965A193B7388713";
-const ARC_CHAIN_ID_HEX    = "0x4CEF12";
+const ARC_CHAIN_ID_HEX    = "0x4cef12";
 const ARC_CHAIN_ID_BIG    = 5042002n;
 const ARC_RPC             = "https://rpc.testnet.arc.network";
 
@@ -30,8 +32,14 @@ const ROUTER_ABI = [
 
 const ERC20_ABI = [
   "function approve(address spender, uint256 amount) external returns (bool)",
+  "function allowance(address owner, address spender) external view returns (uint256)",
   "function balanceOf(address account) external view returns (uint256)",
   "function transfer(address to, uint256 amount) external returns (bool)",
+];
+
+const MEMO_ABI = [
+  "function execute(address target, bytes calldata data, bytes calldata memo) external payable returns (bytes memory)",
+  "event Memo(uint256 indexed index, address indexed sender, bytes memo)",
 ];
 
 const IDENTITY_ABI = [
@@ -332,49 +340,81 @@ function PayerTab({ wallet, provider, onStatsChange }) {
     if (!provider||invoiceId==="") return setStatus({ err:"Enter invoice ID" });
     try {
       setStatus({ info:"Loading invoice…" });
-      const signer   = await provider.getSigner();
+      const freshProvider = new ethers.BrowserProvider(window.ethereum);
+      const signer   = await freshProvider.getSigner();
       const ro       = readProvider();
       const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
       const inv      = await contract.getInvoice(Number(invoiceId));
       setStatus({ info:"Approving token…" });
       const erc20 = new ethers.Contract(inv.token, ERC20_ABI, signer);
       await (await erc20.approve(PAYMENT_ROUTER, inv.amount)).wait();
-      setStatus({ info:"Paying invoice…" });
+      setStatus({ info:"Paying invoice with memo…" });
       const memoHash = memo?ethers.keccak256(ethers.toUtf8Bytes(memo)):ethers.ZeroHash;
+
+      // Structured memo for Arc Memo contract
+      const structuredMemo = JSON.stringify({
+        type:      "invoice_payment",
+        invoiceId: invoiceId,
+        ref:       memo || "",
+        ts:        Date.now(),
+        app:       "ArcPay",
+      });
+      const memoBytes = ethers.toUtf8Bytes(structuredMemo);
+
+      // Encode payInvoice() call
       const router   = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
-      const tx       = await router.payInvoice(Number(invoiceId), memoHash);
+      const payData  = router.interface.encodeFunctionData("payInvoice", [Number(invoiceId), memoHash]);
+
+      // Wrap via Arc Memo contract
+      const memoContract = new ethers.Contract(MEMO_CONTRACT, MEMO_ABI, signer);
+      const tx = await memoContract.execute(PAYMENT_ROUTER, payData, memoBytes);
       await tx.wait();
-      setStatus({ ok:`Invoice paid! TX: ${fmt(tx.hash)}` });
+      setStatus({ ok:`Invoice paid with memo! TX: ${fmt(tx.hash)}` });
       setInvoiceInfo(v=>v?{...v,paid:true}:v);
       onStatsChange?.();
     } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
   };
 
   const payDirect = async () => {
-    if (!provider||!computedMid||!amount) return setStatus({ err:"Fill all fields" });
+    if (!wallet||!computedMid||!amount) return setStatus({ err:"Fill all fields" });
     try {
-      setStatus({ info:"Approving token…" });
-      const signer    = await provider.getSigner();
+      const freshProvider = new ethers.BrowserProvider(window.ethereum);
+      const signer    = await freshProvider.getSigner();
       const tokenAddr = token==="USDC"?USDC_ADDRESS:EURC_ADDRESS;
       const parsed    = ethers.parseUnits(amount,6);
       const erc20     = new ethers.Contract(tokenAddr, ERC20_ABI, signer);
-      await (await erc20.approve(PAYMENT_ROUTER, parsed)).wait();
+      const feeOverrides = {
+        maxFeePerGas: ethers.parseUnits("20","gwei"),
+        maxPriorityFeePerGas: ethers.parseUnits("1","gwei"),
+      };
+      const from = await signer.getAddress();
+      const allowance = await erc20.allowance(from, PAYMENT_ROUTER);
+      if (allowance < parsed) {
+        setStatus({ info:"Approving token…" });
+        const approveTx = await erc20.approve(PAYMENT_ROUTER, ethers.MaxUint256, feeOverrides);
+        await approveTx.wait();
+      }
       setStatus({ info:"Sending payment…" });
       const memoHash = memo?ethers.keccak256(ethers.toUtf8Bytes(memo)):ethers.ZeroHash;
-      const router   = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
-      const tx       = await router.pay(computedMid, tokenAddr, parsed, memoHash);
+
+      const router = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, signer);
+      const tx = await router.pay(computedMid, tokenAddr, parsed, memoHash, feeOverrides);
       await tx.wait();
       setStatus({ ok:`Paid ${amount} ${token}! TX: ${fmt(tx.hash)}` });
       setAmount("");
       onStatsChange?.();
-    } catch(e) { setStatus({ err:e.reason||e.shortMessage||e.message?.slice(0,120) }); }
+    } catch(e) {
+      const rpcMsg = e.info?.error?.message || e.shortMessage || e.reason || e.message;
+      setStatus({ err: rpcMsg ? rpcMsg.slice(0,150) : "Unknown error" });
+    }
   };
 
   const payToWallet = async () => {
-    if (!provider||!merchantAddr||!amount) return setStatus({ err:"Fill address and amount" });
+    if (!wallet||!merchantAddr||!amount) return setStatus({ err:"Fill address and amount" });
     try {
       setStatus({ info:"Sending…" });
-      const signer    = await provider.getSigner();
+      const freshProvider = new ethers.BrowserProvider(window.ethereum);
+      const signer    = await freshProvider.getSigner();
       const tokenAddr = token==="USDC"?USDC_ADDRESS:EURC_ADDRESS;
       const parsed    = ethers.parseUnits(amount,6);
       const erc20     = new ethers.Contract(tokenAddr, ERC20_ABI, signer);
@@ -685,8 +725,7 @@ function AgentTab({ wallet, provider }) {
 
 
 // ── x402 Tab ──────────────────────────────────────────────────────
-const X402_SERVER = "https://arcpay-x402-jade.vercel.app";
-const X402_MERCHANT = "0xA4cf5E5d4296C998eD66AE4673E14c8C0919832A";
+const X402_SERVER = "http://localhost:3001";
 
 const X402_ENDPOINTS = [
   { id:"price",   method:"GET",  path:"/api/price",   label:"💰 Crypto Prices", price:"$0.01",  desc:"Real-time price data" },
@@ -746,14 +785,39 @@ function X402Tab({ wallet, provider }) {
       const nonce    = ethers.hexlify(ethers.randomBytes(32));
 
       // Sign EIP-712 transferWithAuthorization
-      setStatus({ info: "Preparing payment…" });
-      const signature = "0xdemo";
-      const v = 27, r = ethers.ZeroHash, s = ethers.ZeroHash;
+      const domain = {
+        name:              "USD Coin",
+        version:           "2",
+        chainId:           ARC_CHAIN_ID_BIG,
+        verifyingContract: USDC_ADDRESS,
+      };
+      const types = {
+        TransferWithAuthorization: [
+          { name: "from",        type: "address" },
+          { name: "to",          type: "address" },
+          { name: "value",       type: "uint256" },
+          { name: "validAfter",  type: "uint256" },
+          { name: "validBefore", type: "uint256" },
+          { name: "nonce",       type: "bytes32" },
+        ],
+      };
+      const message = {
+        from,
+        to:          MERCHANT_WALLET,
+        value:       amount,
+        validAfter:  0,
+        validBefore: deadline,
+        nonce,
+      };
+
+      setStatus({ info: "Signing payment authorization…" });
+      const signature = await signer.signTypedData(domain, types, message);
+      const { v, r, s } = ethers.Signature.from(signature);
 
       // Step 3: Build X-PAYMENT header
       const paymentPayload = {
         from,
-        to:          X402_MERCHANT,
+        to:          MERCHANT_WALLET,
         value:       amount.toString(),
         validAfter:  "0",
         validBefore: deadline.toString(),
@@ -763,7 +827,7 @@ function X402Tab({ wallet, provider }) {
         scheme:  "exact",
         network: `eip155:${Number(ARC_CHAIN_ID_BIG)}`,
       };
-      const xPayment = btoa(JSON.stringify(paymentPayload));
+      const xPayment = Buffer.from(JSON.stringify(paymentPayload)).toString("base64");
 
       setStatus({ info: "Sending payment + request…" });
 
@@ -963,13 +1027,26 @@ export default function App() {
       const prov    = new ethers.BrowserProvider(window.ethereum);
       const network = await prov.getNetwork();
       const onArc   = network.chainId === ARC_CHAIN_ID_BIG;
-      // Skip auto-switch — user must be on Arc manually
+      if (!onArc) {
+        try {
+          await window.ethereum.request({ method:"wallet_switchEthereumChain", params:[{ chainId:ARC_CHAIN_ID_HEX }] });
+        } catch(err) {
+          if (err.code===4902) {
+            await window.ethereum.request({ method:"wallet_addEthereumChain", params:[{
+              chainId:ARC_CHAIN_ID_HEX, chainName:"Arc Testnet",
+              nativeCurrency:{ name:"USDC", symbol:"USDC", decimals:18 },
+              rpcUrls:[ARC_RPC], blockExplorerUrls:["https://testnet.arcscan.app"],
+            }]});
+          }
+        }
+        await new Promise(r=>setTimeout(r,800));
+      }
       const prov2    = new ethers.BrowserProvider(window.ethereum);
       const network2 = await prov2.getNetwork();
       const signer   = await prov2.getSigner();
       const addr     = await signer.getAddress();
       setWallet(addr); setProvider(prov2);
-      setNetworkOk(true);
+      setNetworkOk(true); // Skip chain check
       try {
         const erc20 = new ethers.Contract(USDC_ADDRESS, ERC20_ABI, prov2);
         const bal   = await erc20.balanceOf(addr);
@@ -1047,7 +1124,7 @@ export default function App() {
       {wallet && !networkOk && (
         <div style={{ background:"#FEF3C7", borderBottom:"1px solid #FDE68A",
           padding:"10px 24px", textAlign:"center", fontSize:13, color:C.amber, fontWeight:600 }}>
-          ⚠ Wrong network — <button onClick={async()=>{await window.ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:"0x4cef12"}]});window.location.reload();}} style={{background:C.amber,color:"#fff",border:"none",borderRadius:6,padding:"3px 10px",cursor:"pointer",fontWeight:600,marginLeft:8}}>Switch now</button>
+          ⚠ Wrong network — please switch to Arc Testnet in MetaMask
         </div>
       )}
 
