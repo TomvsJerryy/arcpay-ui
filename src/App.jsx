@@ -3,10 +3,10 @@ import { useState, useEffect, useCallback } from "react";
 import { AppKit } from "@circle-fin/app-kit";
 import { createViemAdapterFromProvider } from "@circle-fin/adapter-viem-v2";
 
-// ── Singletons ────────────────────────────────────────────────────
+// ── Singletons ───────────────────────────────────────────────────
 const appKit = new AppKit();
 
-// ── Contracts ─────────────────────────────────────────────────────
+// ── Contracts ────────────────────────────────────────────────────
 const PAYMENT_ROUTER      = "0xc3ADE2D278DdcA8Afbf121bCAe965cA846f30303";
 const USDC_ADDRESS        = "0x3600000000000000000000000000000000000000";
 const EURC_ADDRESS        = "0x89B50855Aa3bE2F677cD6303Cec089B5F319D72a";
@@ -14,7 +14,7 @@ const IDENTITY_REGISTRY   = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
 const MEMO_CONTRACT       = "0x5294E9927c3306DcBaDb03fe70b92e01cCede505";
 const MULTICALL3_FROM     = "0x522fAf9A91c41c443c66765030741e4AaCe147D0";
 const REPUTATION_REGISTRY = "0x8004B663056A597Dffe9eCcC1965A193B7388713";
-const ARC_CHAIN_ID_HEX    = "0x4cef12";
+const ARC_CHAIN_ID_HEX    = "0x4cef52";
 const ARC_CHAIN_ID_BIG    = 5042002n;
 const ARC_RPC             = "https://rpc.testnet.arc.network";
 
@@ -56,7 +56,7 @@ const calcMid = (addr, name) =>
   ethers.keccak256(ethers.solidityPacked(["address","string"], [addr, name]));
 const readProvider = () => new ethers.JsonRpcProvider(ARC_RPC);
 
-// ── Design ────────────────────────────────────────────────────────
+// ── Design ───────────────────────────────────────────────────────
 const C = {
   bg:"#F7F6F3", panel:"#FFFFFF", navy:"#0F1629", navyMid:"#1C2B4A",
   violet:"#7C3AED", violetLt:"#EDE9FE", violetDim:"#7C3AED18",
@@ -322,8 +322,40 @@ function PayerTab({ wallet, provider, onStatsChange }) {
   const [token,        setToken]       = useState("USDC");
   const [status,       setStatus]      = useState(null);
   const [invoiceInfo,  setInvoiceInfo] = useState(null);
+  const [lookupStatus, setLookupStatus]= useState("idle"); // idle | loading | found | notfound
+  const [resolvedMid,  setResolvedMid] = useState(null);
 
-  const computedMid = merchantAddr&&mName ? calcMid(merchantAddr,mName) : null;
+  // Auto-lookup merchant by address via on-chain MerchantRegistered event,
+  // instead of trusting a manually-typed store name (which caused merchantId mismatches).
+  useEffect(() => {
+    let cancelled = false;
+    if (!ethers.isAddress(merchantAddr)) {
+      setLookupStatus("idle"); setResolvedMid(null); setMName("");
+      return;
+    }
+    setLookupStatus("loading");
+    (async () => {
+      try {
+        const ro = readProvider();
+        const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
+        const events = await contract.queryFilter(contract.filters.MerchantRegistered(null, merchantAddr), -50000);
+        if (cancelled) return;
+        if (events.length === 0) {
+          setLookupStatus("notfound"); setResolvedMid(null); setMName("");
+        } else {
+          const latest = events[events.length - 1];
+          setMName(latest.args.name);
+          setResolvedMid(latest.args.merchantId);
+          setLookupStatus("found");
+        }
+      } catch {
+        if (!cancelled) { setLookupStatus("notfound"); setResolvedMid(null); }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [merchantAddr]);
+
+  const computedMid = resolvedMid;
 
   const loadInvoice = async () => {
     if (invoiceId==="") return;
@@ -457,15 +489,24 @@ function PayerTab({ wallet, provider, onStatsChange }) {
       {mode==="direct" && (
         <Section title="Pay merchant via Router">
           <Field label="Merchant wallet address" value={merchantAddr} onChange={setMerchantAddr} placeholder="0x…" mono/>
-          <Field label="Merchant store name" value={mName} onChange={setMName} placeholder="My Coffee Shop"
-            hint={computedMid?`merchantId: ${fmt(computedMid)}`:"Must match exactly what merchant registered"}/>
+          <Field label="Merchant store name (auto-resolved on-chain)" value={
+              lookupStatus==="loading" ? "Looking up…" :
+              lookupStatus==="notfound" ? "" :
+              mName
+            } readOnly placeholder="Enter a valid merchant address above"
+            hint={
+              lookupStatus==="loading" ? "Checking MerchantRegistered events…" :
+              lookupStatus==="notfound" ? "⚠ No registered merchant found at this address" :
+              lookupStatus==="found" ? `merchantId: ${fmt(computedMid)}` :
+              "Store name is looked up automatically — no typing needed"
+            }/>
           <div style={{ display:"flex", gap:10 }}>
             <div style={{ flex:1 }}><Field label="Amount" value={amount} onChange={setAmount} placeholder="0.00"/></div>
             <TokenCol/>
           </div>
           <Field label="Memo (optional)" value={memo} onChange={setMemo} placeholder="Coffee x2"/>
           <Alert status={status}/>
-          <Btn onClick={payDirect} disabled={!wallet} style={{ width:"100%" }}>Pay via Router</Btn>
+          <Btn onClick={payDirect} disabled={!wallet || !computedMid} style={{ width:"100%" }}>Pay via Router</Btn>
         </Section>
       )}
 
