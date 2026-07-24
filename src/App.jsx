@@ -56,6 +56,25 @@ const calcMid = (addr, name) =>
   ethers.keccak256(ethers.solidityPacked(["address","string"], [addr, name]));
 const readProvider = () => new ethers.JsonRpcProvider(ARC_RPC);
 
+// Query events in small backward chunks to avoid RPC 413 (payload too large) on wide ranges.
+// Returns all matching events found within the scanned window, oldest-first.
+const queryEventsPaginated = async (contract, filter, { chunk = 5000, maxChunks = 100 } = {}) => {
+  let latest = null;
+  try { latest = await contract.runner.provider.getBlockNumber(); } catch {}
+  if (latest === null) return [];
+  const all = [];
+  let to = latest;
+  for (let i = 0; i < maxChunks && to >= 0; i++) {
+    const from = Math.max(0, to - chunk + 1);
+    try {
+      const events = await contract.queryFilter(filter, from, to);
+      if (events.length) all.push(...events);
+    } catch { /* chunk rejected/errored — keep scanning further back */ }
+    to = from - 1;
+  }
+  return all.reverse(); // newest-first, matching prior .reverse() usage at call sites
+};
+
 // ── Design ───────────────────────────────────────────────────────
 const C = {
   bg:"#F7F6F3", panel:"#FFFFFF", navy:"#0F1629", navyMid:"#1C2B4A",
@@ -238,12 +257,11 @@ function MerchantTab({ wallet, provider, onStatsChange }) {
     try {
       const ro       = readProvider();
       const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
-      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), 0);
-      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), 0);
+      const direct   = await queryEventsPaginated(contract, contract.filters.DirectPayment());
+      const settled  = await queryEventsPaginated(contract, contract.filters.PaymentSettled());
       const all = [...direct,...settled]
         .filter(e=>!myMid||e.args.merchantId===myMid)
-        .map(e=>({ from:e.args.payer, amount:Number(ethers.formatUnits(e.args.netAmount,6)).toFixed(2), ref:e.transactionHash?.slice(0,16) }))
-        .reverse();
+        .map(e=>({ from:e.args.payer, amount:Number(ethers.formatUnits(e.args.netAmount,6)).toFixed(2), ref:e.transactionHash?.slice(0,16) }));
       setTxs(all);
       if (all.length===0) setStatus({ info:"No payments found yet" });
     } catch(e) { setStatus({ err:"Load failed: "+e.message?.slice(0,60) }); }
@@ -325,8 +343,9 @@ function PayerTab({ wallet, provider, onStatsChange }) {
   const [lookupStatus, setLookupStatus]= useState("idle"); // idle | loading | found | notfound
   const [resolvedMid,  setResolvedMid] = useState(null);
 
-  // Auto-lookup merchant by address via on-chain MerchantRegistered event,
-  // instead of trusting a manually-typed store name (which caused merchantId mismatches).
+  // Auto-lookup merchant by address via Arcscan's (Blockscout) indexed logs API —
+  // far more reliable than scanning eth_getLogs directly against the RPC node,
+  // which rejects wide block ranges with 413 / rate-limits repeated small-range calls.
   useEffect(() => {
     let cancelled = false;
     if (!ethers.isAddress(merchantAddr)) {
@@ -336,20 +355,28 @@ function PayerTab({ wallet, provider, onStatsChange }) {
     setLookupStatus("loading");
     (async () => {
       try {
-        const ro = readProvider();
-        const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
-        const events = await contract.queryFilter(contract.filters.MerchantRegistered(null, merchantAddr), 0);
+        const topic0 = ethers.id("MerchantRegistered(bytes32,address,string,address)");
+        const topic2 = "0x" + "0".repeat(24) + merchantAddr.slice(2).toLowerCase(); // addr is the 2nd indexed param → topics[2]
+        const url = `https://testnet.arcscan.app/api?module=logs&action=getLogs&fromBlock=0&toBlock=latest`
+          + `&address=${PAYMENT_ROUTER}&topic0=${topic0}&topic2=${topic2}&topic0_2_opr=and`;
+        const res = await fetch(url);
+        const data = await res.json();
         if (cancelled) return;
-        if (events.length === 0) {
+        const logs = Array.isArray(data.result) ? data.result : [];
+        if (logs.length === 0) {
           setLookupStatus("notfound"); setResolvedMid(null); setMName("");
         } else {
-          const latest = events[events.length - 1];
-          setMName(latest.args.name);
-          setResolvedMid(latest.args.merchantId);
+          const sorted = [...logs].sort((a, b) => Number(BigInt(a.blockNumber) - BigInt(b.blockNumber)));
+          const last = sorted[sorted.length - 1];
+          const topics = last.topics.filter(t => t !== null);
+          const iface = new ethers.Interface(ROUTER_ABI);
+          const parsed = iface.decodeEventLog("MerchantRegistered", last.data, topics);
+          setMName(parsed.name);
+          setResolvedMid(topics[1]); // merchantId is the 1st indexed param → topics[1]
           setLookupStatus("found");
         }
-      } catch {
-        if (!cancelled) { setLookupStatus("notfound"); setResolvedMid(null); }
+      } catch (e) {
+        if (!cancelled) { console.error("Merchant lookup error:", e); setLookupStatus("notfound"); setResolvedMid(null); setMName(""); }
       }
     })();
     return () => { cancelled = true; };
@@ -1021,8 +1048,8 @@ function useChainStats() {
       const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
       const nextId   = await contract.nextInvoiceId();
       const invoices = Number(nextId);
-      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), 0);
-      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), 0);
+      const direct   = await queryEventsPaginated(contract, contract.filters.DirectPayment());
+      const settled  = await queryEventsPaginated(contract, contract.filters.PaymentSettled());
       const merged   = [...direct, ...settled];
       const merchantSet = new Set(merged.map(e=>e.args.merchantId));
       let total = 0n;
