@@ -238,8 +238,8 @@ function MerchantTab({ wallet, provider, onStatsChange }) {
     try {
       const ro       = readProvider();
       const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
-      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), -10000);
-      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), -10000);
+      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), 0);
+      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), 0);
       const all = [...direct,...settled]
         .filter(e=>!myMid||e.args.merchantId===myMid)
         .map(e=>({ from:e.args.payer, amount:Number(ethers.formatUnits(e.args.netAmount,6)).toFixed(2), ref:e.transactionHash?.slice(0,16) }))
@@ -338,7 +338,7 @@ function PayerTab({ wallet, provider, onStatsChange }) {
       try {
         const ro = readProvider();
         const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
-        const events = await contract.queryFilter(contract.filters.MerchantRegistered(null, merchantAddr), -50000);
+        const events = await contract.queryFilter(contract.filters.MerchantRegistered(null, merchantAddr), 0);
         if (cancelled) return;
         if (events.length === 0) {
           setLookupStatus("notfound"); setResolvedMid(null); setMName("");
@@ -1021,8 +1021,8 @@ function useChainStats() {
       const contract = new ethers.Contract(PAYMENT_ROUTER, ROUTER_ABI, ro);
       const nextId   = await contract.nextInvoiceId();
       const invoices = Number(nextId);
-      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), -50000);
-      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), -50000);
+      const direct   = await contract.queryFilter(contract.filters.DirectPayment(), 0);
+      const settled  = await contract.queryFilter(contract.filters.PaymentSettled(), 0);
       const merged   = [...direct, ...settled];
       const merchantSet = new Set(merged.map(e=>e.args.merchantId));
       let total = 0n;
