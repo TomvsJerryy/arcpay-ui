@@ -1,5 +1,6 @@
 import * as ethers from "ethers";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { motion } from "motion/react";
 import { AppKit } from "@circle-fin/app-kit";
 import { createViemAdapterFromProvider } from "@circle-fin/adapter-viem-v2";
 
@@ -77,10 +78,12 @@ const queryEventsPaginated = async (contract, filter, { chunk = 5000, maxChunks 
 
 // ── Design ───────────────────────────────────────────────────────
 const C = {
-  bg:"#F7F6F3", panel:"#FFFFFF", navy:"#0F1629", navyMid:"#1C2B4A",
-  violet:"#7C3AED", violetLt:"#EDE9FE", violetDim:"#7C3AED18",
+  bg:"#F5F4F0", panel:"#FFFFFF", navy:"#0A0E1B", navyMid:"#141B32",
+  violet:"#2F6FED", violetLt:"#E8F0FE", violetDim:"#2F6FED18",
+  violet2:"#1FB574", gradient:"linear-gradient(135deg,#2F6FED 0%,#1FB574 100%)",
   pink:"#EC4899", amber:"#D97706", green:"#059669", red:"#DC2626",
-  text:"#0F1629", sub:"#4B5563", muted:"#9CA3AF", border:"#E5E7EB",
+  text:"#0A0E1B", sub:"#4B5563", muted:"#9CA3AF", border:"#E5E7EB",
+  mono:"'JetBrains Mono','SF Mono','Fira Code',monospace",
 };
 
 // ── UI Atoms ──────────────────────────────────────────────────────
@@ -97,21 +100,35 @@ function Alert({ status }) {
 }
 
 function Btn({ children, onClick, variant="primary", disabled, small, style={} }) {
+  const [enter, setEnter] = useState(null);
   const v = {
-    primary:{ background:C.navy,   color:"#fff", border:"none" },
-    ghost:  { background:"transparent", color:C.violet, border:`1.5px solid ${C.violet}` },
+    primary:{ background:C.gradient, color:"#fff", border:"none", boxShadow:"0 2px 8px rgba(47,111,237,0.28)" },
+    ghost:  { background:"transparent", color:enter?"#fff":C.violet, border:`1.5px solid ${C.violet}` },
     soft:   { background:C.violetLt, color:C.violet, border:"none" },
     danger: { background:"#FEF2F2", color:C.red, border:`1px solid ${C.red}33` },
     outline:{ background:"transparent", color:C.sub, border:`1.5px solid ${C.border}` },
   };
+  const fillable = variant==="ghost";
+  const onEnter = (e) => {
+    if (!fillable) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    setEnter({ x:e.clientX-r.left, y:e.clientY-r.top });
+  };
   return (
-    <button onClick={disabled?undefined:onClick} style={{
+    <button onClick={disabled?undefined:onClick}
+      onMouseEnter={onEnter} onMouseLeave={()=>setEnter(null)} style={{
       display:"inline-flex", alignItems:"center", justifyContent:"center", gap:6,
-      borderRadius:10, cursor:disabled?"not-allowed":"pointer",
+      borderRadius:11, cursor:disabled?"not-allowed":"pointer", position:"relative", overflow:"hidden",
       fontWeight:600, fontSize:small?12:14, padding:small?"7px 14px":"12px 22px",
-      opacity:disabled?0.4:1, fontFamily:"inherit", transition:"all 0.15s",
+      opacity:disabled?0.4:1, fontFamily:"inherit", letterSpacing:"-0.01em", transition:"color 0.2s ease",
       ...v[variant], ...style
-    }}>{children}</button>
+    }}>
+      {variant==="primary" && !disabled && <span className="shimmer-sweep"/>}
+      {fillable && enter && <span style={{ position:"absolute", left:enter.x, top:enter.y,
+        width:12, height:12, marginLeft:-6, marginTop:-6, borderRadius:99, background:C.gradient,
+        transform:"scale(24)", transition:"transform 0.4s ease", zIndex:0 }}/>}
+      <span style={{ position:"relative", zIndex:1 }}>{children}</span>
+    </button>
   );
 }
 
@@ -151,15 +168,31 @@ function TokenPills({ value, onChange }) {
 }
 
 function Section({ title, right, children }) {
+  const ref = useRef(null);
+  const [spot, setSpot] = useState({ x:50, y:0, on:false });
+  const onMove = (e) => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    setSpot({ x:((e.clientX-r.left)/r.width)*100, y:((e.clientY-r.top)/r.height)*100, on:true });
+  };
   return (
-    <div style={{ background:C.panel, borderRadius:16, border:`1px solid ${C.border}`,
-      overflow:"hidden", boxShadow:"0 1px 3px rgba(0,0,0,0.06)", marginBottom:14 }}>
-      <div style={{ padding:"14px 20px", borderBottom:`1px solid ${C.border}`,
+    <div ref={ref} className="arc-card" onMouseMove={onMove} onMouseLeave={()=>setSpot(s=>({...s,on:false}))}
+      style={{ position:"relative", background:"rgba(255,255,255,0.80)", backdropFilter:"blur(16px)",
+      WebkitBackdropFilter:"blur(16px)", borderRadius:18, border:"1px solid rgba(255,255,255,0.5)",
+      overflow:"hidden", boxShadow:"0 4px 24px rgba(5,8,17,0.18)", marginBottom:14 }}>
+      <div style={{ position:"absolute", inset:0, pointerEvents:"none", opacity:spot.on?1:0,
+        transition:"opacity 0.3s ease",
+        background:`radial-gradient(280px circle at ${spot.x}% ${spot.y}%, rgba(47,111,237,0.06), transparent 70%)` }}/>
+      <div style={{ position:"relative", padding:"14px 20px", borderBottom:`1px solid ${C.border}`,
         display:"flex", alignItems:"center", justifyContent:"space-between" }}>
-        <span style={{ fontSize:14, fontWeight:700, color:C.text }}>{title}</span>
+        <span style={{ fontSize:14, fontWeight:700, color:C.text, letterSpacing:"-0.01em",
+          display:"flex", alignItems:"center", gap:8 }}>
+          <span style={{ width:6, height:6, borderRadius:99, background:C.gradient, flexShrink:0 }}/>
+          {title}
+        </span>
         {right}
       </div>
-      <div style={{ padding:"18px 20px" }}>{children}</div>
+      <div style={{ position:"relative", padding:"18px 20px" }}>{children}</div>
     </div>
   );
 }
@@ -173,23 +206,145 @@ function Badge({ children, color=C.violet }) {
   );
 }
 
+function AnimatedGradientBG() {
+  const [pos, setPos] = useState({ x:50, y:40 });
+  useEffect(() => {
+    const onMove = (e) => setPos({ x:(e.clientX/window.innerWidth)*100, y:(e.clientY/window.innerHeight)*100 });
+    window.addEventListener("mousemove", onMove);
+    return () => window.removeEventListener("mousemove", onMove);
+  }, []);
+  return (
+    <div style={{ position:"fixed", inset:0, zIndex:0, overflow:"hidden",
+      background:"linear-gradient(135deg, rgb(9,13,26), rgb(5,8,17))" }}>
+      <div className="gradient-blob blob-a"/>
+      <div className="gradient-blob blob-b"/>
+      <div className="gradient-blob blob-c"/>
+      <div style={{ position:"absolute", width:"45%", height:"45%",
+        left:`${pos.x}%`, top:`${pos.y}%`, transform:"translate(-50%,-50%)", borderRadius:"50%",
+        background:"radial-gradient(circle at center, rgba(47,111,237,0.45), transparent 65%)",
+        mixBlendMode:"hard-light", filter:"blur(50px)", transition:"left 0.5s ease-out, top 0.5s ease-out",
+        pointerEvents:"none" }}/>
+    </div>
+  );
+}
+
 function TxRow({ tx }) {
   return (
-    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
-      padding:"11px 0", borderBottom:`1px solid ${C.border}` }}>
+    <div className="arc-card" style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
+      padding:"13px 14px", borderRadius:14, border:`1px solid ${C.border}`,
+      background:"linear-gradient(180deg,#ffffff 0%,#fbfbfa 100%)", marginBottom:8 }}>
       <div style={{ display:"flex", alignItems:"center", gap:11 }}>
-        <div style={{ width:34, height:34, borderRadius:10, background:C.violetDim,
-          display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, color:C.violet }}>↙</div>
+        <div style={{ width:36, height:36, borderRadius:99, background:C.gradient,
+          display:"flex", alignItems:"center", justifyContent:"center", fontSize:15, color:"#fff",
+          fontWeight:700, boxShadow:"0 1px 3px rgba(47,111,237,0.25)" }}>↙</div>
         <div>
-          <div style={{ fontSize:13, fontWeight:600, color:C.text }}>{tx.ref||"Payment"}</div>
-          <div style={{ fontSize:11, color:C.muted, fontFamily:"monospace" }}>{fmt(tx.from)}</div>
+          <div style={{ fontSize:13, fontWeight:700, color:C.text }}>{tx.ref||"Payment"}</div>
+          <div style={{ fontSize:11, color:C.muted, fontFamily:C.mono }}>{fmt(tx.from)}</div>
         </div>
       </div>
       <div style={{ textAlign:"right" }}>
-        <div style={{ fontSize:13, fontWeight:700, color:C.green }}>+{fmtAmt(tx.amount)}</div>
-        <div style={{ fontSize:10, color:C.muted }}>USDC</div>
+        <div className="stat-num" style={{ fontSize:14, fontWeight:700, color:C.green, fontFamily:C.mono }}>+{fmtAmt(tx.amount)}</div>
+        <div style={{ fontSize:10, color:C.muted, fontWeight:600 }}>USDC</div>
       </div>
     </div>
+  );
+}
+
+function createBeam(width, height) {
+  const angle = -35 + Math.random()*10;
+  return {
+    x: Math.random()*width*1.5 - width*0.25,
+    y: Math.random()*height*1.5 - height*0.25,
+    width: 14 + Math.random()*24,
+    length: height*2.5,
+    angle,
+    speed: 0.4 + Math.random()*0.7,
+    opacity: 0.14 + Math.random()*0.16,
+    hue: 152 + Math.random()*65, // brand green(152) → blue(217) range
+    pulse: Math.random()*Math.PI*2,
+    pulseSpeed: 0.02 + Math.random()*0.03,
+  };
+}
+
+function BeamsBackground() {
+  const canvasRef = useRef(null);
+  const beamsRef = useRef([]);
+  const rafRef = useRef(0);
+  const MIN_BEAMS = 10;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const resize = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const parent = canvas.parentElement;
+      const w = parent.offsetWidth, h = parent.offsetHeight;
+      canvas.width = w * dpr; canvas.height = h * dpr;
+      canvas.style.width = w + "px"; canvas.style.height = h + "px";
+      ctx.setTransform(1,0,0,1,0,0);
+      ctx.scale(dpr, dpr);
+      beamsRef.current = Array.from({ length: MIN_BEAMS }, () => createBeam(canvas.width, canvas.height));
+    };
+    resize();
+    window.addEventListener("resize", resize);
+
+    function resetBeam(beam, index, total) {
+      const parent = canvas.parentElement;
+      const w = parent.offsetWidth, h = parent.offsetHeight;
+      const column = index % 3;
+      const spacing = w / 3;
+      beam.y = h + 60;
+      beam.x = column*spacing + spacing/2 + (Math.random()-0.5)*spacing*0.5;
+      beam.width = 40 + Math.random()*40;
+      beam.speed = 0.35 + Math.random()*0.3;
+      beam.hue = 152 + (index*65)/total;
+      beam.opacity = 0.18 + Math.random()*0.1;
+      return beam;
+    }
+
+    function drawBeam(ctx, beam) {
+      ctx.save();
+      ctx.translate(beam.x, beam.y);
+      ctx.rotate(beam.angle*Math.PI/180);
+      const pulsing = beam.opacity * (0.8+Math.sin(beam.pulse)*0.2);
+      const gradient = ctx.createLinearGradient(0,0,0,beam.length);
+      gradient.addColorStop(0,   `hsla(${beam.hue},85%,65%,0)`);
+      gradient.addColorStop(0.1, `hsla(${beam.hue},85%,65%,${pulsing*0.5})`);
+      gradient.addColorStop(0.4, `hsla(${beam.hue},85%,65%,${pulsing})`);
+      gradient.addColorStop(0.6, `hsla(${beam.hue},85%,65%,${pulsing})`);
+      gradient.addColorStop(0.9, `hsla(${beam.hue},85%,65%,${pulsing*0.5})`);
+      gradient.addColorStop(1,   `hsla(${beam.hue},85%,65%,0)`);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(-beam.width/2, 0, beam.width, beam.length);
+      ctx.restore();
+    }
+
+    function animate() {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.filter = "blur(18px)";
+      const total = beamsRef.current.length;
+      beamsRef.current.forEach((beam,i)=>{
+        beam.y -= beam.speed;
+        beam.pulse += beam.pulseSpeed;
+        if (beam.y + beam.length < -60) resetBeam(beam, i, total);
+        drawBeam(ctx, beam);
+      });
+      rafRef.current = requestAnimationFrame(animate);
+    }
+    animate();
+    return () => { cancelAnimationFrame(rafRef.current); window.removeEventListener("resize", resize); };
+  }, []);
+
+  return (
+    <>
+      <canvas ref={canvasRef} style={{ position:"absolute", inset:0, filter:"blur(6px)" }}/>
+      <motion.div style={{ position:"absolute", inset:0, background:"rgba(10,14,27,0.06)" }}
+        animate={{ opacity:[0.05,0.15,0.05] }}
+        transition={{ duration:10, ease:"easeInOut", repeat:Infinity }}/>
+    </>
   );
 }
 
@@ -199,6 +354,99 @@ function QRDisplay({ value, size=160 }) {
     <div style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:8 }}>
       <img src={url} alt="QR Code" width={size} height={size}
         style={{ borderRadius:8, border:`1px solid ${C.border}` }}/>
+    </div>
+  );
+}
+
+// ── About Tab ─────────────────────────────────────────────────────
+const FEATURES = [
+  { icon:"🏪", title:"Merchant Registration", desc:"Register your store on-chain with a settlement token — every store gets a unique on-chain merchantId." },
+  { icon:"💳", title:"Direct Payments", desc:"Payers send USDC/EURC straight to a merchant via the Payment Router, with an optional memo." },
+  { icon:"📄", title:"Invoices + QR", desc:"Generate a time-limited invoice and share it as a scannable QR code for easy checkout." },
+  { icon:"🌉", title:"Cross-chain Bridge", desc:"Bring native USDC from Ethereum, Base, or Arbitrum Sepolia to Arc via Circle's CCTP v2." },
+  { icon:"🔌", title:"x402 Pay-per-use APIs", desc:"Agents pay for API calls with signed EIP-3009 authorizations — no API key required." },
+  { icon:"🤖", title:"Agent Identity", desc:"Register an on-chain AI agent identity under the ERC-8004 standard and build reputation." },
+];
+
+const HOW_TO_STEPS = [
+  { n:"1", title:"Connect your wallet", desc:"Click Connect wallet — ArcPay auto-switches MetaMask to Arc Testnet." },
+  { n:"2", title:"Register your store", desc:"Go to Merchant → enter a store name and pick your settlement token (USDC or EURC)." },
+  { n:"3", title:"Share your address", desc:"Give payers your wallet address, or generate an invoice + QR code for a specific amount." },
+  { n:"4", title:"Get paid instantly", desc:"Payments settle on Arc in under a second — view them live under Received payments." },
+];
+
+const TRUST_PILLARS = [
+  { icon:"🔒", title:"Non-custodial", desc:"ArcPay never holds your funds. Every payment moves wallet-to-wallet through the Router contract." },
+  { icon:"👁️", title:"Every action visible", desc:"See the exact amount, token, and merchant before you ever sign a transaction." },
+  { icon:"✋", title:"Explicit consent", desc:"Nothing executes without your wallet's approval — no hidden allowances, no surprises." },
+];
+
+function AboutTab() {
+  return (
+    <div>
+      <div style={{ textAlign:"center", padding:"8px 12px 24px" }}>
+        <div style={{ fontSize:11, fontWeight:700, color:C.violet, textTransform:"uppercase",
+          letterSpacing:"1.2px", marginBottom:8 }}>One router, every path</div>
+        <div style={{ fontSize:20, fontWeight:700, color:C.text, lineHeight:1.4, maxWidth:480, margin:"0 auto" }}>
+          Move stablecoin payments through Arc — clear, on-chain, and always wallet-controlled.
+        </div>
+      </div>
+
+      <Section title="What ArcPay does">
+        <div className="feature-grid-3col" style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12 }}>
+          {FEATURES.map(f=>(
+            <div key={f.title} className="arc-card corner-bracket" style={{ position:"relative",
+              background:"rgba(255,255,255,0.78)", backdropFilter:"blur(12px)", WebkitBackdropFilter:"blur(12px)", border:"1px solid rgba(255,255,255,0.5)", borderRadius:14, padding:16 }}>
+              <div style={{ width:36, height:36, borderRadius:10, background:C.violetDim,
+                display:"flex", alignItems:"center", justifyContent:"center", fontSize:18, marginBottom:10 }}>{f.icon}</div>
+              <div style={{ fontSize:14, fontWeight:700, color:C.text, marginBottom:4 }}>{f.title}</div>
+              <div style={{ fontSize:12, color:C.sub, lineHeight:1.5 }}>{f.desc}</div>
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="A clear path through ArcPay">
+        <div style={{ position:"relative", height:2, background:`linear-gradient(90deg, ${C.violet}, ${C.violet2})`,
+          borderRadius:2, marginBottom:24, opacity:0.35 }}/>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:20 }}>
+          {HOW_TO_STEPS.map(s=>(
+            <div key={s.n} style={{ position:"relative" }}>
+              <div style={{ position:"absolute", top:-30, left:0, width:10, height:10, borderRadius:99,
+                background:C.gradient, boxShadow:`0 0 0 4px ${C.violetLt}` }}/>
+              <div style={{ fontSize:22, fontWeight:800, color:C.violetLt,
+                WebkitTextStroke:`1px ${C.violet}`, marginBottom:6 }}>{s.n.padStart(2,"0")}</div>
+              <div style={{ fontSize:14, fontWeight:700, color:C.text, marginBottom:4 }}>{s.title}</div>
+              <div style={{ fontSize:12, color:C.sub, lineHeight:1.55 }}>{s.desc}</div>
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="You stay in control">
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))", gap:14 }}>
+          {TRUST_PILLARS.map(p=>(
+            <div key={p.title} className="arc-card corner-bracket" style={{ position:"relative",
+              background:"rgba(255,255,255,0.78)", backdropFilter:"blur(12px)", WebkitBackdropFilter:"blur(12px)", border:"1px solid rgba(255,255,255,0.5)", borderRadius:14, padding:16 }}>
+              <div style={{ width:36, height:36, borderRadius:10, background:C.violetDim,
+                display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, marginBottom:10 }}>{p.icon}</div>
+              <div style={{ fontSize:13, fontWeight:700, color:C.text, marginBottom:5 }}>{p.title}</div>
+              <div style={{ fontSize:12, color:C.sub, lineHeight:1.55 }}>{p.desc}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ marginTop:18, paddingTop:16, borderTop:`1px solid ${C.border}`,
+          fontSize:13, fontStyle:"italic", color:C.sub, lineHeight:1.6 }}>
+          "Payments shouldn't need a bank account, a merchant processor, or a browser extension you don't trust — just a wallet and a router."
+        </div>
+      </Section>
+
+      <Section title="Deployed on Arc Testnet" right={<Badge color={C.violet}>Chain 5042002</Badge>}>
+        <div style={{ fontSize:12, color:C.sub, lineHeight:1.7 }}>
+          Gas paid natively in USDC · Router contract: <span style={{ fontFamily:C.mono, color:C.text }}>{fmt(PAYMENT_ROUTER)}</span><br/>
+          RPC: rpc.testnet.arc.network · Explorer: testnet.arcscan.app
+        </div>
+      </Section>
     </div>
   );
 }
@@ -1065,7 +1313,7 @@ function useChainStats() {
 
 // ── Main App ──────────────────────────────────────────────────────
 export default function App() {
-  const [tab,        setTab]        = useState("merchant");
+  const [tab,        setTab]        = useState("about");
   const [wallet,     setWallet]     = useState(null);
   const [balance,    setBalance]    = useState(null);
   const [provider,   setProvider]   = useState(null);
@@ -1125,6 +1373,7 @@ export default function App() {
   };
 
   const tabs = [
+    { id:"about",    label:"About",    icon:"📖" },
     { id:"merchant", label:"Merchant", icon:"🏪" },
     { id:"payer",    label:"Pay",      icon:"💳" },
     { id:"bridge",   label:"Bridge",   icon:"🌉" },
@@ -1140,33 +1389,125 @@ export default function App() {
   ];
 
   return (
-    <div style={{ minHeight:"100vh", background:C.bg, fontFamily:"'Inter',system-ui,sans-serif", color:C.text }}>
+    <div style={{ minHeight:"100vh", fontFamily:"'Inter',system-ui,sans-serif", color:C.text,
+      backgroundColor:C.bg, position:"relative" }}>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
         *{box-sizing:border-box;margin:0;padding:0;}
         ::-webkit-scrollbar{width:4px;}
         ::-webkit-scrollbar-thumb{background:#D1D5DB;border-radius:99px;}
         input::placeholder,select{color:#9CA3AF;}
-        button:active{opacity:0.75;}
+        button{transition:transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease, background 0.15s ease, border-color 0.15s ease;}
+        button:active{transform:scale(0.97);}
+        button:focus-visible, input:focus-visible, select:focus-visible{
+          outline:2px solid ${C.violet}; outline-offset:2px;
+        }
+        input, select{transition:border-color 0.15s ease, background 0.15s ease;}
+        .arc-card{transition:box-shadow 0.2s ease, transform 0.2s ease;}
+        .arc-card:hover{box-shadow:0 4px 16px rgba(15,22,41,0.08); transform:translateY(-1px);}
+        .live-dot{
+          display:inline-block; width:6px; height:6px; border-radius:99px;
+          background:#1FB574; box-shadow:0 0 0 rgba(31,181,116,0.5);
+          animation:pulse 2s ease-in-out infinite;
+        }
+        @keyframes pulse{
+          0%{box-shadow:0 0 0 0 rgba(31,181,116,0.5);}
+          70%{box-shadow:0 0 0 6px rgba(31,181,116,0);}
+          100%{box-shadow:0 0 0 0 rgba(31,181,116,0);}
+        }
+        .tab-fade{animation:fadeIn 0.25s ease;}
+        @keyframes fadeIn{
+          from{opacity:0; transform:translateY(4px);}
+          to{opacity:1; transform:translateY(0);}
+        }
+        .stat-num{font-variant-numeric:tabular-nums; letter-spacing:-0.02em;}
+        .border-beam{
+          position:absolute; inset:-100%;
+          background:conic-gradient(from 0deg, transparent 0%, transparent 74%, #2F6FED 85%, #1FB574 92%, transparent 100%);
+          animation:beam-spin 2.5s linear infinite;
+        }
+        @keyframes beam-spin{ to{ transform:rotate(360deg); } }
+        .shimmer-sweep{
+          position:absolute; top:0; left:-60%; width:40%; height:100%;
+          background:linear-gradient(120deg, transparent 0%, rgba(255,255,255,0.45) 50%, transparent 100%);
+          transform:skewX(-20deg);
+          animation:shimmer-slide 2.8s ease-in-out infinite;
+        }
+        @keyframes shimmer-slide{
+          0%{ left:-60%; }
+          55%{ left:130%; }
+          100%{ left:130%; }
+        }
+        .ripple-rings{
+          position:absolute; top:50%; left:50%; width:0; height:0;
+        }
+        .ripple-rings span{
+          position:absolute; top:0; left:0; border-radius:99px;
+          border:1px solid rgba(47,111,237,0.35);
+          transform:translate(-50%,-50%); opacity:0;
+          animation:ripple-grow 3.6s ease-out infinite;
+        }
+        .ripple-rings span:nth-child(1){ animation-delay:0s; }
+        .ripple-rings span:nth-child(2){ animation-delay:0.9s; }
+        .ripple-rings span:nth-child(3){ animation-delay:1.8s; }
+        .ripple-rings span:nth-child(4){ animation-delay:2.7s; }
+        @keyframes ripple-grow{
+          0%{ width:20px; height:20px; opacity:0.55; }
+          100%{ width:520px; height:520px; opacity:0; }
+        }
+        .gradient-blob{ position:absolute; width:60%; height:60%; border-radius:50%;
+          mix-blend-mode:hard-light; filter:blur(70px); pointer-events:none; }
+        .blob-a{ background:radial-gradient(circle at center, rgba(47,111,237,0.55), transparent 60%);
+          top:-15%; left:-10%; animation:blobA 20s ease-in-out infinite; }
+        .blob-b{ background:radial-gradient(circle at center, rgba(31,181,116,0.5), transparent 60%);
+          bottom:-20%; right:-10%; animation:blobB 24s ease-in-out infinite; }
+        .blob-c{ background:radial-gradient(circle at center, rgba(100,140,255,0.35), transparent 60%);
+          top:30%; left:35%; animation:blobC 28s ease-in-out infinite; }
+        @keyframes blobA{ 0%,100%{ transform:translate(0,0) scale(1); } 50%{ transform:translate(12%,18%) scale(1.2); } }
+        @keyframes blobB{ 0%,100%{ transform:translate(0,0) scale(1); } 50%{ transform:translate(-14%,-12%) scale(1.15); } }
+        @keyframes blobC{ 0%,100%{ transform:translate(0,0) scale(1); } 50%{ transform:translate(-10%,10%) scale(0.9); } }
+        .corner-bracket::before, .corner-bracket::after,
+        .corner-bracket span.bl, .corner-bracket span.br{ content:""; }
+        .corner-bracket{ position:relative; }
+        .corner-bracket::before{
+          position:absolute; top:-1px; left:-1px; width:8px; height:8px;
+          border-top:2px solid ${C.violet}; border-left:2px solid ${C.violet};
+        }
+        .corner-bracket::after{
+          position:absolute; bottom:-1px; right:-1px; width:8px; height:8px;
+          border-bottom:2px solid ${C.violet2}; border-right:2px solid ${C.violet2};
+        }
+        @media(prefers-reduced-motion: reduce){
+          *{animation:none!important; transition:none!important;}
+        }
         @media(max-width:600px){
           .nav-balance{display:none!important;}
           .stats-grid{gap:8px!important;padding:10px 16px!important;}
           .stat-pad{padding:0 10px!important;}
           .main-content{padding:16px 16px 40px!important;}
           .tab-label{display:none;}
+          .feature-grid-3col{grid-template-columns:repeat(2,1fr)!important;}
         }
       `}</style>
 
-      <nav style={{ background:C.navy }}>
-        <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px",
+      <AnimatedGradientBG/>
+      <div style={{ position:"relative", zIndex:1 }}>
+      <nav style={{ background:C.navy, position:"relative", overflow:"hidden" }}>
+        <div style={{ position:"absolute", top:-40, right:-10, width:180, height:140,
+          background:C.gradient, clipPath:"polygon(60% 0%, 100% 0%, 40% 100%, 0% 100%)",
+          opacity:0.16, pointerEvents:"none" }}/>
+        <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px", position:"relative",
           display:"flex", alignItems:"center", justifyContent:"space-between", height:56 }}>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-            <div style={{ width:28, height:28, borderRadius:7, background:C.violet,
+            <div style={{ width:28, height:28, borderRadius:7, background:C.gradient,
               display:"flex", alignItems:"center", justifyContent:"center",
               fontWeight:700, color:"#fff", fontSize:14 }}>A</div>
-            <span style={{ fontSize:16, fontWeight:700, color:"#fff" }}>ArcPay</span>
+            <span style={{ fontSize:16, fontWeight:700, color:"#fff", letterSpacing:"-0.02em" }}>ArcPay</span>
             <span style={{ fontSize:10, background:"#FFFFFF18", color:"#FFFFFF88",
-              borderRadius:20, padding:"2px 8px", fontWeight:600 }}>TESTNET</span>
+              borderRadius:20, padding:"2px 8px 2px 6px", fontWeight:600,
+              display:"inline-flex", alignItems:"center", gap:5 }}>
+              <span className="live-dot"/>TESTNET
+            </span>
           </div>
           <div style={{ display:"flex", alignItems:"center", gap:8 }}>
             {wallet ? (
@@ -1180,10 +1521,13 @@ export default function App() {
                 <Btn onClick={disconnect} variant="danger" small>Disconnect</Btn>
               </>
             ) : (
-              <Btn onClick={connect} small disabled={connecting}
-                style={{ background:C.violet, color:"#fff", border:"none" }}>
-                {connecting?"Connecting…":"Connect wallet"}
-              </Btn>
+              <div style={{ position:"relative", borderRadius:12, padding:2, overflow:"hidden" }}>
+                <div className="border-beam"/>
+                <Btn onClick={connect} small disabled={connecting}
+                  style={{ position:"relative", background:C.navy, color:"#fff", border:"none", borderRadius:10 }}>
+                  {connecting?"Connecting…":"⚡ Connect wallet"}
+                </Btn>
+              </div>
             )}
           </div>
         </div>
@@ -1202,10 +1546,10 @@ export default function App() {
           {statItems.map(({label,value},i)=>(
             <div key={label} style={{ display:"flex", alignItems:"center" }}>
               <div className="stat-pad" style={{ textAlign:"center", padding:"0 28px" }}>
-                <div style={{ fontSize:18, fontWeight:700, color:"#fff" }}>{value}</div>
-                <div style={{ fontSize:9, color:"#FFFFFF55", textTransform:"uppercase", letterSpacing:"1.2px" }}>{label}</div>
+                <div className="stat-num" style={{ fontSize:26, fontWeight:800, color:"#fff", fontFamily:C.mono, letterSpacing:"-0.03em" }}>{value}</div>
+                <div style={{ fontSize:9, color:"#FFFFFF55", textTransform:"uppercase", letterSpacing:"1.4px", marginTop:3 }}>{label}</div>
               </div>
-              {i<3 && <div style={{ width:1, height:28, background:"#FFFFFF18" }}/>}
+              {i<3 && <div style={{ width:1, height:32, background:"#FFFFFF18" }}/>}
             </div>
           ))}
           <button onClick={refreshStats} style={{ marginLeft:12, background:"none",
@@ -1215,34 +1559,56 @@ export default function App() {
       </div>
 
       <div style={{ background:C.panel, borderBottom:`1px solid ${C.border}`, position:"sticky", top:0, zIndex:50 }}>
-        <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px", display:"flex" }}>
+        <div style={{ maxWidth:900, margin:"0 auto", padding:"0 24px", display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+          <div style={{ display:"flex" }}>
           {tabs.map(t=>(
             <button key={t.id} onClick={()=>setTab(t.id)} style={{
-              padding:"14px 18px", border:"none", background:"transparent",
+              padding:"14px 18px", border:"none", position:"relative",
+              background:tab===t.id?C.violetLt:"transparent",
               cursor:"pointer", fontFamily:"inherit", fontWeight:600, fontSize:14,
               color:tab===t.id?C.violet:C.muted,
-              borderBottom:`2.5px solid ${tab===t.id?C.violet:"transparent"}`,
               display:"flex", alignItems:"center", gap:6,
             }}>
               <span>{t.icon}</span>
               <span className="tab-label">{t.label}</span>
+              {tab===t.id && <span style={{ position:"absolute", left:0, right:0, bottom:0,
+                height:3, background:C.gradient }}/>}
             </button>
           ))}
+          </div>
+          <div className="tab-label" style={{ display:"flex", alignItems:"center", gap:6, fontSize:11,
+            color:C.muted, fontWeight:600 }}>
+            <span className="live-dot"/>Arc Testnet · Live
+          </div>
         </div>
       </div>
 
       <div className="main-content" style={{ maxWidth:900, margin:"0 auto", padding:"24px 24px 60px" }}>
         {!wallet && (
-          <div style={{ background:C.violetLt, border:`1px solid ${C.violet}33`,
-            borderRadius:12, padding:"12px 16px", marginBottom:20, fontSize:13, color:C.violet, fontWeight:500 }}>
-            ⚡ Connect your wallet — auto-switches to Arc Testnet
-          </div>
+          <>
+            <div style={{ position:"relative", background:C.navy, borderRadius:18, overflow:"hidden",
+              marginBottom:14, padding:"36px 16px", display:"flex", flexDirection:"column",
+              alignItems:"center", justifyContent:"center", textAlign:"center" }}>
+              <BeamsBackground/>
+              <div className="ripple-rings">
+                <span/><span/><span/><span/>
+              </div>
+              <span style={{ position:"relative", zIndex:1, fontSize:32, fontWeight:800, color:"#fff",
+                letterSpacing:"-0.03em" }}>ArcPay</span>
+              <span style={{ position:"relative", zIndex:1, marginTop:8, fontSize:13, color:"#FFFFFF99", fontWeight:500 }}>
+                ⚡ Connect your wallet — auto-switches to Arc Testnet
+              </span>
+            </div>
+          </>
         )}
-        {tab==="merchant" && <MerchantTab wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
-        {tab==="payer"    && <PayerTab    wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
-        {tab==="bridge"   && <BridgeTab   wallet={wallet}/>}
-        {tab==="agent"    && <AgentTab    wallet={wallet} provider={provider}/>}
-        {tab==="x402"     && <X402Tab     wallet={wallet} provider={provider}/>}
+        <div key={tab} className="tab-fade">
+          {tab==="about"    && <AboutTab/>}
+          {tab==="merchant" && <MerchantTab wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
+          {tab==="payer"    && <PayerTab    wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
+          {tab==="bridge"   && <BridgeTab   wallet={wallet}/>}
+          {tab==="agent"    && <AgentTab    wallet={wallet} provider={provider}/>}
+          {tab==="x402"     && <X402Tab     wallet={wallet} provider={provider}/>}
+        </div>
       </div>
 
       <div style={{ borderTop:`1px solid ${C.border}`, padding:"14px 24px",
@@ -1251,6 +1617,7 @@ export default function App() {
         <span>USDC 0x3600…0000</span><span>·</span>
         <span>rpc.testnet.arc.network</span><span>·</span>
         <Badge color={C.amber}>ERC-8004/8183</Badge>
+      </div>
       </div>
     </div>
   );
