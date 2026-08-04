@@ -1,5 +1,5 @@
 import * as ethers from "ethers";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { motion } from "motion/react";
 import { AppKit } from "@circle-fin/app-kit";
 import { createViemAdapterFromProvider } from "@circle-fin/adapter-viem-v2";
@@ -228,6 +228,112 @@ function AnimatedGradientBG() {
   );
 }
 
+function seeded(index, salt) {
+  const v = Math.sin(index*91.73 + salt*37.11) * 10000;
+  return v - Math.floor(v);
+}
+
+function ArcPayHero({ onGetStarted, ctaLabel="Get started →" }) {
+  const rootRef = useRef(null);
+  const [glow, setGlow] = useState({ x:50, y:30 });
+
+  const staticStars = useMemo(() => Array.from({ length:36 }, (_,i) => ({
+    x: seeded(i,1)*100, y: seeded(i,2)*100, size: 1+seeded(i,3)*2.2,
+    opacity: 0.25+seeded(i,4)*0.5, delay: seeded(i,5)*4, duration: 2.4+seeded(i,6)*3.2,
+  })), []);
+
+  const shootingStars = useMemo(() => {
+    const hLines = [2,4,6,9], vLines = [3,6,9];
+    return Array.from({ length:5 }, (_,i) => {
+      const axis = i%3===1 ? "vertical" : "horizontal";
+      const dir = i%2===0 ? 1 : -1;
+      const lanes = axis==="horizontal" ? hLines : vLines;
+      return {
+        axis, line: lanes[i%lanes.length],
+        start: dir===1 ? "-18%" : "112%", end: dir===1 ? "112%" : "-18%",
+        length: 70+seeded(i,15)*90, delay: seeded(i,16)*6+i*0.6,
+        duration: 1.6+seeded(i,17)*1.4, repeatDelay: 4+seeded(i,18)*5, dir,
+      };
+    });
+  }, []);
+
+  const onMove = (e) => {
+    const r = rootRef.current?.getBoundingClientRect();
+    if (!r) return;
+    setGlow({ x:((e.clientX-r.left)/r.width)*100, y:((e.clientY-r.top)/r.height)*100 });
+  };
+
+  return (
+    <div ref={rootRef} onMouseMove={onMove} style={{ position:"relative", minHeight:280, width:"100%",
+      overflow:"hidden", borderRadius:22, marginBottom:20, border:"1px solid rgba(255,255,255,0.08)",
+      background:"linear-gradient(180deg,#07090f 0%,#0b1020 55%,#07090f 100%)" }}>
+      {/* grid */}
+      <div style={{ position:"absolute", inset:0, opacity:0.6, pointerEvents:"none",
+        backgroundImage:"linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px)",
+        backgroundSize:"40px 40px" }}/>
+      {/* vignette */}
+      <div style={{ position:"absolute", inset:0, pointerEvents:"none",
+        background:"radial-gradient(circle at center, transparent 0%, rgba(7,9,15,0.2) 55%, rgba(7,9,15,0.95) 100%)" }}/>
+      {/* mouse glow */}
+      <div style={{ position:"absolute", inset:0, pointerEvents:"none", transition:"background 0.2s ease",
+        background:`radial-gradient(circle at ${glow.x}% ${glow.y}%, rgba(47,111,237,0.28), transparent 34%), radial-gradient(circle at 72% 72%, rgba(31,181,116,0.18), transparent 30%)` }}/>
+      {/* static stars */}
+      {staticStars.map((s,i)=>(
+        <motion.span key={i} style={{ position:"absolute", left:`${s.x}%`, top:`${s.y}%`,
+          width:s.size, height:s.size, borderRadius:99, background:"#fff", opacity:s.opacity,
+          boxShadow:"0 0 8px rgba(255,255,255,0.5)", pointerEvents:"none" }}
+          animate={{ opacity:[s.opacity*0.5, s.opacity, s.opacity*0.5], scale:[0.85,1.15,0.85] }}
+          transition={{ duration:s.duration, delay:s.delay, repeat:Infinity, ease:"easeInOut" }}/>
+      ))}
+      {/* shooting stars */}
+      {shootingStars.map((r,i)=>{
+        const horiz = r.axis==="horizontal";
+        const linePos = `${r.line*40}px`;
+        const grad = horiz ? (r.dir===1?"90deg":"270deg") : (r.dir===1?"180deg":"0deg");
+        return (
+          <motion.span key={i} style={{ position:"absolute",
+            left: horiz ? r.start : linePos, top: horiz ? linePos : r.start,
+            width: horiz ? r.length : 1, height: horiz ? 1 : r.length, borderRadius:99, pointerEvents:"none",
+            background:`linear-gradient(${grad}, transparent 0%, rgba(31,181,116,0.5) 30%, rgba(255,255,255,0.95) 55%, transparent 100%)`,
+            boxShadow:"0 0 12px rgba(47,111,237,0.5)" }}
+            initial={{ opacity:0 }}
+            animate={{ left: horiz ? [r.start, r.end] : linePos, top: horiz ? linePos : [r.start, r.end], opacity:[0,1,1,0] }}
+            transition={{ duration:r.duration, delay:r.delay, repeat:Infinity, repeatDelay:r.repeatDelay, ease:"easeOut" }}/>
+        );
+      })}
+      {/* content */}
+      <motion.div style={{ position:"relative", zIndex:1, display:"flex", flexDirection:"column",
+        alignItems:"center", justifyContent:"center", textAlign:"center", padding:"48px 20px", minHeight:280 }}
+        initial={{ opacity:0, y:16 }} animate={{ opacity:1, y:0 }} transition={{ duration:0.6 }}>
+        <div style={{ display:"inline-flex", alignItems:"center", gap:6, borderRadius:99,
+          border:"1px solid rgba(47,111,237,0.3)", background:"rgba(47,111,237,0.12)",
+          padding:"5px 12px", fontSize:11, fontWeight:600, color:"#8FB4FF", marginBottom:16 }}>
+          ✨ Powered by Arc
+        </div>
+        <div style={{ fontSize:32, fontWeight:800, color:"#fff", letterSpacing:"-0.03em", lineHeight:1.15 }}>
+          Payments that feel instant
+        </div>
+        <div style={{ marginTop:12, maxWidth:440, fontSize:14, color:"rgba(255,255,255,0.65)", lineHeight:1.6 }}>
+          ArcPay routes stablecoin payments through Arc — sub-second settlement, USDC-native gas, always wallet-controlled.
+        </div>
+        <div style={{ marginTop:24, display:"flex", gap:10, flexWrap:"wrap", justifyContent:"center" }}>
+          <button onClick={onGetStarted} style={{ display:"inline-flex", alignItems:"center", gap:8,
+            borderRadius:99, background:"#fff", color:"#0A0E1B", border:"none",
+            padding:"10px 20px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit" }}>
+            {ctaLabel}
+          </button>
+          <a href="https://testnet.arcscan.app" target="_blank" rel="noopener noreferrer"
+            style={{ display:"inline-flex", alignItems:"center", borderRadius:99,
+            border:"1px solid rgba(255,255,255,0.2)", background:"rgba(255,255,255,0.06)", color:"#fff",
+            padding:"10px 20px", fontSize:13, fontWeight:700, textDecoration:"none" }}>
+            View Explorer
+          </a>
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
 function TxRow({ tx }) {
   return (
     <div className="arc-card" style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
@@ -381,16 +487,10 @@ const TRUST_PILLARS = [
   { icon:"✋", title:"Explicit consent", desc:"Nothing executes without your wallet's approval — no hidden allowances, no surprises." },
 ];
 
-function AboutTab() {
+function AboutTab({ onGetStarted, connected }) {
   return (
     <div>
-      <div style={{ textAlign:"center", padding:"8px 12px 24px" }}>
-        <div style={{ fontSize:11, fontWeight:700, color:C.violet, textTransform:"uppercase",
-          letterSpacing:"1.2px", marginBottom:8 }}>One router, every path</div>
-        <div style={{ fontSize:20, fontWeight:700, color:C.text, lineHeight:1.4, maxWidth:480, margin:"0 auto" }}>
-          Move stablecoin payments through Arc — clear, on-chain, and always wallet-controlled.
-        </div>
-      </div>
+      <ArcPayHero onGetStarted={onGetStarted} ctaLabel={connected ? "Get started →" : "Connect wallet →"}/>
 
       <Section title="What ArcPay does">
         <div className="feature-grid-3col" style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12 }}>
@@ -407,13 +507,11 @@ function AboutTab() {
       </Section>
 
       <Section title="A clear path through ArcPay">
-        <div style={{ position:"relative", height:2, background:`linear-gradient(90deg, ${C.violet}, ${C.violet2})`,
-          borderRadius:2, marginBottom:24, opacity:0.35 }}/>
-        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:20 }}>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(2,1fr)", gap:14 }}>
           {HOW_TO_STEPS.map(s=>(
-            <div key={s.n} style={{ position:"relative" }}>
-              <div style={{ position:"absolute", top:-30, left:0, width:10, height:10, borderRadius:99,
-                background:C.gradient, boxShadow:`0 0 0 4px ${C.violetLt}` }}/>
+            <div key={s.n} className="arc-card corner-bracket" style={{ position:"relative",
+              background:"rgba(255,255,255,0.78)", backdropFilter:"blur(12px)", WebkitBackdropFilter:"blur(12px)",
+              border:"1px solid rgba(255,255,255,0.5)", borderRadius:14, padding:16 }}>
               <div style={{ fontSize:22, fontWeight:800, color:C.violetLt,
                 WebkitTextStroke:`1px ${C.violet}`, marginBottom:6 }}>{s.n.padStart(2,"0")}</div>
               <div style={{ fontSize:14, fontWeight:700, color:C.text, marginBottom:4 }}>{s.title}</div>
@@ -424,7 +522,7 @@ function AboutTab() {
       </Section>
 
       <Section title="You stay in control">
-        <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))", gap:14 }}>
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:14 }}>
           {TRUST_PILLARS.map(p=>(
             <div key={p.title} className="arc-card corner-bracket" style={{ position:"relative",
               background:"rgba(255,255,255,0.78)", backdropFilter:"blur(12px)", WebkitBackdropFilter:"blur(12px)", border:"1px solid rgba(255,255,255,0.5)", borderRadius:14, padding:16 }}>
@@ -995,22 +1093,27 @@ function AgentTab({ wallet, provider }) {
         <Field label="Wallet address (leave blank for yours)" value={checkAddr} onChange={setCheckAddr} placeholder={wallet||"0x…"} mono/>
         <Btn onClick={loadIdentity} variant="ghost" style={{ width:"100%", marginBottom:4 }}>Load identity</Btn>
         {identity && (
-          <div style={{ background:C.bg, borderRadius:10, padding:14, border:`1px solid ${C.border}`, marginTop:12 }}>
-            <div style={{ display:"flex", justifyContent:"space-between", marginBottom:8 }}>
-              <span style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px" }}>Token ID</span>
-              <span style={{ fontSize:13, fontWeight:700, color:C.violet }}>#{identity.tokenId}</span>
+          <div className="arc-card" style={{ background:"rgba(255,255,255,0.85)", backdropFilter:"blur(12px)",
+            WebkitBackdropFilter:"blur(12px)", borderRadius:16, padding:16,
+            border:"1px solid rgba(255,255,255,0.5)", marginTop:12,
+            boxShadow:"0 4px 16px rgba(5,8,17,0.1)" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:11, marginBottom:12 }}>
+              <div style={{ width:40, height:40, borderRadius:99, background:C.gradient,
+                display:"flex", alignItems:"center", justifyContent:"center", fontSize:17, color:"#fff",
+                fontWeight:700, boxShadow:"0 1px 3px rgba(47,111,237,0.3)" }}>🤖</div>
+              <div>
+                <div style={{ fontSize:14, fontWeight:700, color:C.text }}>Agent #{identity.tokenId}</div>
+                <div style={{ fontSize:11, color:C.muted, fontFamily:C.mono }}>{fmt(identity.addr)}</div>
+              </div>
+              <span style={{ marginLeft:"auto" }}><Badge color={C.amber}>ERC-8004</Badge></span>
             </div>
-            <div style={{ marginBottom:8 }}>
-              <div style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:3 }}>Address</div>
-              <div style={{ fontSize:11, fontFamily:"monospace", color:C.text }}>{identity.addr}</div>
-            </div>
-            <div>
-              <div style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:3 }}>Metadata URI</div>
-              <div style={{ fontSize:11, fontFamily:"monospace", color:C.text, wordBreak:"break-all" }}>{identity.uri}</div>
-            </div>
+            <div style={{ fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:"0.8px", marginBottom:3 }}>Metadata URI</div>
+            <div style={{ fontSize:11, fontFamily:C.mono, color:C.text, wordBreak:"break-all",
+              background:C.violetDim, borderRadius:8, padding:"8px 10px", marginBottom:10 }}>{identity.uri}</div>
             <a href={`https://testnet.arcscan.app/token/${IDENTITY_REGISTRY}/instance/${identity.tokenId}`}
               target="_blank" rel="noopener noreferrer"
-              style={{ display:"block", marginTop:10, fontSize:12, color:C.violet, textDecoration:"none", fontWeight:600, textAlign:"center" }}>
+              style={{ display:"block", fontSize:12, color:C.violet, textDecoration:"none", fontWeight:600,
+                textAlign:"center", paddingTop:10, borderTop:`1px solid ${C.border}` }}>
               View on Arc Explorer →
             </a>
           </div>
@@ -1584,25 +1687,8 @@ export default function App() {
       </div>
 
       <div className="main-content" style={{ maxWidth:900, margin:"0 auto", padding:"24px 24px 60px" }}>
-        {!wallet && (
-          <>
-            <div style={{ position:"relative", background:C.navy, borderRadius:18, overflow:"hidden",
-              marginBottom:14, padding:"36px 16px", display:"flex", flexDirection:"column",
-              alignItems:"center", justifyContent:"center", textAlign:"center" }}>
-              <BeamsBackground/>
-              <div className="ripple-rings">
-                <span/><span/><span/><span/>
-              </div>
-              <span style={{ position:"relative", zIndex:1, fontSize:32, fontWeight:800, color:"#fff",
-                letterSpacing:"-0.03em" }}>ArcPay</span>
-              <span style={{ position:"relative", zIndex:1, marginTop:8, fontSize:13, color:"#FFFFFF99", fontWeight:500 }}>
-                ⚡ Connect your wallet — auto-switches to Arc Testnet
-              </span>
-            </div>
-          </>
-        )}
         <div key={tab} className="tab-fade">
-          {tab==="about"    && <AboutTab/>}
+          {tab==="about"    && <AboutTab onGetStarted={wallet ? ()=>setTab("merchant") : connect} connected={!!wallet}/>}
           {tab==="merchant" && <MerchantTab wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
           {tab==="payer"    && <PayerTab    wallet={wallet} provider={provider} onStatsChange={refreshStats}/>}
           {tab==="bridge"   && <BridgeTab   wallet={wallet}/>}
