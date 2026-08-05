@@ -9,6 +9,7 @@ const appKit = new AppKit();
 
 // ── Contracts ────────────────────────────────────────────────────
 const PAYMENT_ROUTER      = "0xc3ADE2D278DdcA8Afbf121bCAe965cA846f30303";
+const MERCHANT_WALLET     = "0xA4cf5E5d4296C998eD66AE4673E14c8C0919832A"; // x402 demo payments settle here
 const USDC_ADDRESS        = "0x3600000000000000000000000000000000000000";
 const EURC_ADDRESS        = "0x89B50855Aa3bE2F677cD6303Cec089B5F319D72a";
 const IDENTITY_REGISTRY   = "0x8004A818BFB912233c491871b3d84c89A494BD9e";
@@ -1246,7 +1247,7 @@ function X402Tab({ wallet, provider }) {
         scheme:  "exact",
         network: `eip155:${Number(ARC_CHAIN_ID_BIG)}`,
       };
-      const xPayment = Buffer.from(JSON.stringify(paymentPayload)).toString("base64");
+      const xPayment = btoa(unescape(encodeURIComponent(JSON.stringify(paymentPayload))));
 
       setStatus({ info: "Sending payment + request…" });
 
